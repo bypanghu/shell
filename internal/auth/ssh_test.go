@@ -1,0 +1,194 @@
+package auth
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cyros.com/shell/internal/config"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+func TestVerifiedSSHPasswordShell(t *testing.T) {
+	p, host, tried := startTestSSH(t)
+	known := filepath.Join(t.TempDir(), "known_hosts")
+	write := func(hosts []string, key ssh.PublicKey) ssh.HostKeyCallback {
+		t.Helper()
+		if err := os.WriteFile(known, []byte(knownhosts.Line(hosts, key)+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		verify, err := knownhosts.New(known)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return verify
+	}
+	address := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	var lookups int
+	password := func() ([]byte, error) { lookups++; return []byte("test credential only"), nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	verify := write([]string{"other.invalid"}, host)
+	if _, err := openPassword(ctx, p, verify, password); !errors.Is(err, ErrUnknownHost) {
+		t.Fatalf("unrecorded host: %v", err)
+	}
+	verify = write([]string{address}, testSigner(t).PublicKey())
+	if _, err := openPassword(ctx, p, verify, password); !errors.Is(err, ErrHostKey) {
+		t.Fatalf("wrong host key: %v", err)
+	}
+	if lookups != 0 || tried.Load() != 0 {
+		t.Fatal("password was used before host verification")
+	}
+	verify = write([]string{knownhosts.HashHostname(knownhosts.Normalize(address))}, host)
+	if _, err := openPassword(ctx, p, verify, func() ([]byte, error) { return nil, ErrMissing }); !errors.Is(err, ErrMissing) {
+		t.Fatalf("missing credential not reported: %v", err)
+	}
+	conn, err := openPassword(ctx, p, verify, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Receipt of output and echo proves a usable shell stream, not just an
+	// authenticated handshake. Cancellation of setup must not close it now.
+	cancel()
+	_ = conn.network.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.Resize(100, 30); err != nil {
+		t.Fatal(err)
+	}
+	message := []byte("hello from terminal\n")
+	if _, err := conn.Write(message); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(message))
+	if _, err := io.ReadFull(conn, got); err != nil || !bytes.Equal(got, message) {
+		t.Fatalf("SSH shell did not echo input: %v", err)
+	}
+	if lookups != 1 || tried.Load() != 1 {
+		t.Fatal("one host-verified password attempt expected")
+	}
+}
+
+func TestPasswordHandshakeCancellation(t *testing.T) {
+	l := listenTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		n, err := l.Accept()
+		if err == nil {
+			cancel() // halt while TCP is established but before SSH handshake
+			defer n.Close()
+			_, _ = io.Copy(io.Discard, n)
+		}
+	}()
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	n, _ := strconv.Atoi(port)
+	p := config.Profile{Host: "127.0.0.1", Port: n}
+	if _, err := openPassword(ctx, p, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation did not end connection attempt: %v", err)
+	}
+}
+
+func TestCredentialLocatorBoundToDestination(t *testing.T) {
+	p := config.Profile{Host: "example.test", Port: 22, User: "dev", CredentialID: NewCredentialID()}
+	base := account(p)
+	for _, modify := range []func(*config.Profile){
+		func(p *config.Profile) { p.Host = "alternate.test" },
+		func(p *config.Profile) { p.Port = 2222 },
+		func(p *config.Profile) { p.User = "ops" },
+		func(p *config.Profile) { p.CredentialID = NewCredentialID() },
+	} {
+		q := p
+		modify(&q)
+		if account(q) == base {
+			t.Fatal("different endpoint or locator selected the same Keychain item")
+		}
+	}
+	p.Label, p.Color = "renamed", "#223344"
+	if account(p) != base {
+		t.Fatal("renaming should not affect saved passwords")
+	}
+}
+
+func listenTest(t *testing.T) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l
+}
+
+func testSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func startTestSSH(t *testing.T) (config.Profile, ssh.PublicKey, *atomic.Int32) {
+	t.Helper()
+	l := listenTest(t)
+	signer := testSigner(t)
+	tried := new(atomic.Int32)
+	cfg := &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+		tried.Add(1)
+		if c.User() != "test" || string(password) != "test credential only" {
+			return nil, errors.New("credentials rejected")
+		}
+		return nil, nil
+	}}
+	cfg.AddHostKey(signer)
+	go func() {
+		for {
+			n, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go serveTestSSH(n, cfg)
+		}
+	}()
+	return config.Profile{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "test"}, signer.PublicKey(), tried
+}
+
+func serveTestSSH(n net.Conn, cfg *ssh.ServerConfig) {
+	defer n.Close()
+	_, channels, requests, err := ssh.NewServerConn(n, cfg)
+	if err != nil {
+		return
+	}
+	go ssh.DiscardRequests(requests)
+	for c := range channels {
+		if c.ChannelType() != "session" {
+			_ = c.Reject(ssh.UnknownChannelType, "not a session")
+			continue
+		}
+		s, reqs, err := c.Accept()
+		if err != nil {
+			return
+		}
+		for r := range reqs {
+			_ = r.Reply(r.Type == "pty-req" || r.Type == "shell" || r.Type == "window-change", nil)
+			if r.Type == "shell" {
+				go func() { _, _ = io.Copy(s, s) }()
+			}
+		}
+	}
+}

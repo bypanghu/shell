@@ -1,0 +1,4 @@
+.nsgo/
+/.claude/worktrees/
+/dist/
+.DS_Store

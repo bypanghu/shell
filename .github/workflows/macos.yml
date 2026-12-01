@@ -1,0 +1,71 @@
+name: macOS build and release
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: v0.1.${{ github.run_number }}
+
+jobs:
+  build:
+    name: Test and build (Apple Silicon)
+    if: ${{ !github.event.deleted }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+      - name: Run Go tests
+        run: go test ./...
+      - name: Build and package the macOS app
+        shell: bash
+        run: |
+          # NSGo sets both core.App().Version and CFBundleShortVersionString.
+          version="${RELEASE_TAG#v}"
+          go tool nsgo build -target macos_arm64 -skip-installers macos \
+            -version "$version" -build-number "$GITHUB_RUN_NUMBER"
+          app="dist/shell-${version}-macos_arm64/shell.app"
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
+
+          # NSGo's DMG builder mounts a disk image; ZIP also works in headless CI.
+          mkdir -p release
+          archive="shell-${RELEASE_TAG}-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "release/$archive"
+          (cd release && shasum -a 256 "$archive" > "$archive.sha256")
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macos-arm64
+          path: release/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: macos-arm64
+          path: release/
+      - name: Publish the tested build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="shell-${RELEASE_TAG}-macos-arm64.zip"
+          (cd release && sha256sum --check "$archive.sha256")
+          gh release create "$RELEASE_TAG" "release/$archive" "release/$archive.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
+            --notes "Apple Silicon build. The app is ad hoc signed and is not notarized."
