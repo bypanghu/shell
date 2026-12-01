@@ -36,7 +36,7 @@ func TestVerifiedSSHPasswordShell(t *testing.T) {
 	}
 	address := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 	var lookups int
-	password := func() ([]byte, error) { lookups++; return []byte("test credential only"), nil }
+	password := func(config.Profile) ([]byte, error) { lookups++; return []byte("test credential only"), nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	verify := write([]string{"other.invalid"}, host)
@@ -51,7 +51,7 @@ func TestVerifiedSSHPasswordShell(t *testing.T) {
 		t.Fatal("password was used before host verification")
 	}
 	verify = write([]string{knownhosts.HashHostname(knownhosts.Normalize(address))}, host)
-	if _, err := openPassword(ctx, p, verify, func() ([]byte, error) { return nil, ErrMissing }); !errors.Is(err, ErrMissing) {
+	if _, err := openPassword(ctx, p, verify, func(config.Profile) ([]byte, error) { return nil, ErrMissing }); !errors.Is(err, ErrMissing) {
 		t.Fatalf("missing credential not reported: %v", err)
 	}
 	conn, err := openPassword(ctx, p, verify, password)
@@ -76,6 +76,61 @@ func TestVerifiedSSHPasswordShell(t *testing.T) {
 	}
 	if lookups != 1 || tried.Load() != 1 {
 		t.Fatal("one host-verified password attempt expected")
+	}
+}
+
+func TestEncryptedPasswordResolverAfterKnownHosts(t *testing.T) {
+	p, host, tried := startTestSSH(t)
+	p.Label, p.Color, p.Auth = "local test server", "#123456", config.AuthConfigPassword
+	phrase := []byte("local encryption passphrase")
+	defer clear(phrase)
+	var err error
+	p.EncryptedPassword, err = config.EncryptPassword(p, []byte("test credential only"), phrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the public entry point and its real known_hosts discovery.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	known := filepath.Join(dir, "known_hosts")
+	write := func(names []string, key ssh.PublicKey) {
+		t.Helper()
+		if err := os.WriteFile(known, []byte(knownhosts.Line(names, key)+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resolve := ConfigPasswordResolver(phrase)
+	var lookups int
+	counted := func(p config.Profile) ([]byte, error) { lookups++; return resolve(p) }
+	address := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	write([]string{"other.invalid"}, host)
+	if _, err := OpenPassword(ctx, p, counted); !errors.Is(err, ErrUnknownHost) {
+		t.Fatalf("unknown host did not block unlock: %v", err)
+	}
+	write([]string{address}, testSigner(t).PublicKey())
+	if _, err := OpenPassword(ctx, p, counted); !errors.Is(err, ErrHostKey) {
+		t.Fatalf("mismatched host key did not block unlock: %v", err)
+	}
+	write([]string{address}, host)
+	if _, err := OpenPassword(ctx, p, ConfigPasswordResolver([]byte("wrong phrase"))); !errors.Is(err, config.ErrPasswordUnlock) {
+		t.Fatalf("incorrect passphrase was not reported: %v", err)
+	}
+	if lookups != 0 || tried.Load() != 0 {
+		t.Fatal("unexpected credential lookup or SSH password attempt")
+	}
+	conn, err := OpenPassword(ctx, p, counted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if lookups != 1 || tried.Load() != 1 {
+		t.Fatal("expected one successful lookup and password attempt")
 	}
 }
 

@@ -45,17 +45,48 @@ func TestConfigureTerminalCursor(t *testing.T) {
 }
 
 func TestNativeTerminalTheme(t *testing.T) {
-	prefs := config.TerminalTheme{Name: "Custom", Background: "#000000", Foreground: "#AbCdEf", Cursor: "#12ab34", Selection: "#FEDCBA"}
-	prefs.Palette[1], prefs.Palette[15] = "#010203", "#F1F2F3"
-	fallback := terminal.LightTheme()
-	before := *fallback
-	got := nativeTerminalTheme(prefs, fallback)
-	want := before
-	want.Background, want.Foreground = core.RGB(0), core.RGB(0xabcdef)
-	want.Cursor, want.Selection = core.RGB(0x12ab34), core.RGB(0xfedcba)
-	want.Palette[1], want.Palette[15] = core.RGB(0x010203), core.RGB(0xf1f2f3)
-	if *got != want || *fallback != before {
-		t.Fatalf("theme = %+v, want %+v (and fallback unchanged)", *got, want)
+	for _, tc := range []struct {
+		p                  config.Palette
+		cursor, cursorText string
+	}{{lightColors, lightColors.Text, lightColors.Terminal}, {darkColors, darkColors.Gold, darkColors.ActiveInk}} {
+		p := tc.p
+		got := nativeTerminalTheme(p, tc.cursor, tc.cursorText)
+		if got.Background != parseColor(p.Terminal) || got.Foreground != parseColor(p.Text) || got.Cursor != parseColor(tc.cursor) || got.CursorText != parseColor(tc.cursorText) || got.Selection != parseColor(p.TerminalSelection) {
+			t.Fatalf("unexpected terminal appearance: %+v", got)
+		}
+		for i, color := range p.ANSI {
+			if got.Palette[i] != parseColor(color) {
+				t.Fatalf("wrong ANSI color at %d", i)
+			}
+		}
+	}
+}
+
+func TestTerminalColorsFollowSystemWithoutLosingOutput(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses headless canvas recording")
+	}
+	prefs := config.Defaults()
+	prefs.LineNumbers = true
+	app, term, _, _ := startTerminalView(t, prefs)
+	term.Feed([]byte("session remains open"))
+	for _, dark := range []bool{true, false} {
+		app.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: dark})
+		p := lightColors
+		if dark {
+			p = darkColors
+		}
+		want := tint(parseColor(p.Terminal), parseColor(p.Text), 5)
+		found := false
+		for _, op := range app.Find("id:terminal-line-numbers").Ops {
+			if op.Color == want {
+				found = true
+				break
+			}
+		}
+		if !found || !strings.Contains(term.Text(), "session remains open") {
+			t.Fatalf("terminal did not retain output and repaint gutter for dark=%t", dark)
+		}
 	}
 }
 

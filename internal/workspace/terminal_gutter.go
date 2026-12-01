@@ -19,7 +19,7 @@ func terminalGutter(cx *core.Scope, view terminal.View, rows func() int, offset 
 	}
 	return core.Canvas{
 		TestID: "terminal-line-numbers",
-		Style:  core.Style{Width: core.Pt(36), FlexShrink: 0, PointerEvents: core.PointerEventsNone},
+		Style:  core.Style{Width: core.Pt(12), FlexShrink: 0, PointerEvents: core.PointerEventsNone},
 		Draw: func(d *core.Drawing, size core.Size) {
 			th := view.Theme
 			if cx.Env().Dark() {

@@ -68,4 +68,4 @@ jobs:
           (cd release && sha256sum --check "$archive.sha256")
           gh release create "$RELEASE_TAG" "release/$archive" "release/$archive.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
-            --notes "Apple Silicon build. The app is ad hoc signed and is not notarized."
+            --notes "适用于 Apple Silicon Mac。此版本未经过 Apple 公证，首次打开前请先校验 ZIP。若系统提示无法验证开发者，请参阅 [macOS 安装与首次打开](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#macos-安装与首次打开)。"

@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +15,15 @@ func TestProfileLocalAuthDoesNotCrossBackups(t *testing.T) {
 	key, password := example(), example()
 	key.Label, key.Auth, key.IdentityPath = "local key", AuthKey, filepath.Join(t.TempDir(), "id file")
 	password.Label, password.Auth, password.CredentialID = "local password", AuthPassword, "1234567890abcdef1234567890abcdef"
-	ps := []Profile{key, password}
+	encrypted := example()
+	encrypted.Label, encrypted.Auth = "encrypted password", AuthConfigPassword
+	const sshSecret, phrase = "ssh-password-not-in-settings", "unlock-phrase-not-in-settings"
+	var err error
+	encrypted.EncryptedPassword, err = EncryptPassword(encrypted, []byte(sshSecret), []byte(phrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := []Profile{key, password, encrypted}
 	settings := Defaults()
 	settings.Profiles = ps
 	path := filepath.Join(t.TempDir(), "settings.json")
@@ -21,21 +31,30 @@ func TestProfileLocalAuthDoesNotCrossBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded, err := Load(path)
-	if err != nil || !slices.Equal(loaded.Profiles, ps) {
+	if err != nil || !reflect.DeepEqual(loaded.Profiles, ps) {
 		t.Fatalf("local authentication metadata was not restored: %v", err)
+	}
+	settingsJSON, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{sshSecret, phrase} {
+		if bytes.Contains(settingsJSON, []byte(secret)) {
+			t.Fatal("settings contain a plaintext secret")
+		}
 	}
 	exported, err := Export(ps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{`"auth":`, `"credential_id":`, `"identity_path":`, key.IdentityPath, password.CredentialID} {
+	for _, field := range []string{`"auth":`, `"credential_id":`, `"identity_path":`, `"encrypted_password":`, key.IdentityPath, password.CredentialID, encrypted.EncryptedPassword.Ciphertext, sshSecret, phrase} {
 		if bytes.Contains(exported, []byte(field)) {
 			t.Fatalf("export contains local metadata field %q", field)
 		}
 	}
 	// Simulate a hostile backup including precise credential metadata copied
 	// from this machine, using the same SSH endpoint and login as the original.
-	imported, err := json.Marshal(backup{1, ps})
+	imported, err := json.Marshal(backup[Profile]{1, ps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,14 +62,21 @@ func TestProfileLocalAuthDoesNotCrossBackups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(got) != len(ps) {
+		t.Fatal("import dropped a connection")
+	}
 	for i, p := range got {
-		if !p.SameEndpoint(ps[i]) || p.AuthMethod() != AuthInteractive || p.CredentialID != "" || p.IdentityPath != "" {
-			t.Fatal("import allowed local authentication metadata")
+		want := ps[i]
+		want.Auth, want.IdentityPath, want.CredentialID, want.EncryptedPassword = "", "", "", nil
+		if p != want || p.AuthMethod() != AuthInteractive {
+			t.Fatal("import allowed local authentication metadata or changed portable fields")
 		}
 	}
-	withSecret := strings.Replace(string(imported), `"auth":"password"`, `"auth":"password","password":"dummy"`, 1)
-	if _, err := Import(strings.NewReader(withSecret)); err == nil {
-		t.Fatal("accepted a plaintext password field")
+	for _, field := range []string{"password", "passphrase"} {
+		withSecret := strings.Replace(string(imported), `"auth":"password"`, `"auth":"password","`+field+`":"dummy"`, 1)
+		if _, err := Import(strings.NewReader(withSecret)); err == nil {
+			t.Fatalf("accepted a plaintext %s field", field)
+		}
 	}
 }
 

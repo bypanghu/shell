@@ -22,18 +22,16 @@ func (w *workspace) openSettings() {
 // Keep only editable preferences in the draft. Saving a settings window must
 // not replace host edits made in the main window while it was open.
 type preferences struct {
-	radius                                                  int
-	mode, font, size                                        string
+	appearance, font, size                                  string
 	copyOnSelect, rightClickPaste, lineNumbers, cursorBlink bool
 	cursorStyle                                             string
-	lightTheme, darkTheme                                   config.TerminalTheme
 }
 
 func (w *workspace) prefs() preferences {
 	s := w.settings
-	return preferences{radius: s.CornerRadius, mode: s.Appearance, font: s.Font, size: strconv.Itoa(s.Size),
+	return preferences{appearance: s.Appearance, font: s.Font, size: strconv.Itoa(s.Size),
 		copyOnSelect: s.CopyOnSelect, rightClickPaste: s.RightClickPaste, lineNumbers: s.LineNumbers,
-		cursorBlink: s.CursorBlink, cursorStyle: s.CursorStyle, lightTheme: s.LightTheme, darkTheme: s.DarkTheme}
+		cursorBlink: s.CursorBlink, cursorStyle: s.CursorStyle}
 }
 
 type draftSettings struct{ *core.Signal[preferences] }
@@ -47,10 +45,7 @@ func (w *workspace) settingsView(cx *core.Scope) core.Node {
 	saved := core.NewSignal(cx, w.prefs())
 	draft := draftSettings{core.NewSignal(cx, saved.GetUntracked())}
 	notice := core.NewSignal(cx, "")
-	themeEditor := newThemeEditor(cx, cx.Dark(), w.settings.CustomThemes)
-	dirty := func() bool {
-		return draft.Get() != saved.Get() || themeEditor.dirty()
-	}
+	dirty := func() bool { return draft.Get() != saved.Get() }
 	section := core.NewSignal(cx, "general")
 	names, err := fonts.Families()
 	if err != nil {
@@ -63,23 +58,13 @@ func (w *workspace) settingsView(cx *core.Scope) core.Node {
 			notice.Set("字号必须是 8–72 之间的整数")
 			return
 		}
-		v, library, err := themeEditor.prepare(v)
-		if err != nil {
-			notice.Set(err.Error())
-			return
-		}
 		s := w.settings
-		s.CustomThemes = library
 		cursorChanged := v.cursorStyle != s.CursorStyle || v.cursorBlink != s.CursorBlink
-		// System appearance already repaints reactively. Keep terminal
-		// selection, scroll position and temporary zoom for that change.
 		viewChanged := s.Font != v.font || s.Size != n || s.CopyOnSelect != v.copyOnSelect ||
-			s.RightClickPaste != v.rightClickPaste || s.LineNumbers != v.lineNumbers ||
-			s.LightTheme != v.lightTheme || s.DarkTheme != v.darkTheme
-		s.CornerRadius = v.radius
-		s.Font, s.Size, s.Appearance = v.font, n, v.mode
+			s.RightClickPaste != v.rightClickPaste || s.LineNumbers != v.lineNumbers
+		s.Appearance, s.Font, s.Size = v.appearance, v.font, n
 		s.CopyOnSelect, s.RightClickPaste, s.LineNumbers = v.copyOnSelect, v.rightClickPaste, v.lineNumbers
-		s.CursorBlink, s.CursorStyle, s.LightTheme, s.DarkTheme = v.cursorBlink, v.cursorStyle, v.lightTheme, v.darkTheme
+		s.CursorBlink, s.CursorStyle = v.cursorBlink, v.cursorStyle
 		if !w.persist(s) {
 			notice.Set(w.notice.Get())
 			return
@@ -87,15 +72,19 @@ func (w *workspace) settingsView(cx *core.Scope) core.Node {
 		if cursorChanged {
 			w.applyCursorPreferences()
 		}
-		cx.SetAppearance(appearance(s.Appearance))
-		w.radius.Set(core.Points(s.CornerRadius))
-		cx.Batch(func() { saved.Set(w.prefs()); draft.Set(w.prefs()); themeEditor.applied(library); notice.Set("") })
+		applied := w.prefs()
+		cx.Batch(func() {
+			w.appearance.Set(s.Appearance)
+			saved.Set(applied)
+			draft.Set(applied)
+			notice.Set("")
+		})
 		if viewChanged && w.page == "" {
 			w.refresh()
 		}
 	}
 	reset := func() {
-		cx.Batch(func() { draft.Set(saved.Get()); themeEditor.reset(); notice.Set("") })
+		cx.Batch(func() { draft.Set(saved.Get()); notice.Set("") })
 	}
 	actions := core.Show{When: dirty, Then: func(*core.Scope) core.Node {
 		return row(spacer(), button("取消保存", reset), w.primaryButton("保存并应用", save))
@@ -112,15 +101,13 @@ func (w *workspace) settingsView(cx *core.Scope) core.Node {
 	return core.View{TestID: "preferences", Style: fill, StyleFunc: paint(cx, groundStyle), Children: []core.Node{
 		core.View{Style: core.Style{Padding: core.Edges{Top: 14, Right: 24, Bottom: 8, Left: 24}, Gap: 8}, Children: []core.Node{
 			core.Text{Content: "设置", Style: core.Style{FontSize: 22, FontWeight: core.FontWeightSemibold}, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })},
-			ui.Tabs[string]{Variant: ui.TabsUnderline, Label: "设置分类", TestID: "settings-sections", Value: section.Get, OnChange: section.Set, Options: []ui.Option[string]{{Value: "general", Label: "外观与字体"}, {Value: "terminal", Label: "终端行为"}, {Value: "theme", Label: "终端主题"}}},
+			ui.Tabs[string]{Variant: ui.TabsUnderline, Label: "设置分类", TestID: "settings-sections", Value: section.Get, OnChange: section.Set, Options: []ui.Option[string]{{Value: "general", Label: "通用"}, {Value: "terminal", Label: "终端行为"}}},
 		}},
 		core.Dynamic(func(sc *core.Scope) core.Node {
 			var items []core.Node
 			switch section.Get() {
 			case "terminal":
 				items = terminalPreferences(sc, draft)
-			case "theme":
-				items = themePreferences(sc, draft, themeEditor, notice)
 			default:
 				items = generalPreferences(sc, draft, names)
 			}
@@ -140,12 +127,21 @@ func prefGroup(cx *core.Scope, children ...core.Node) core.Node {
 }
 
 func generalPreferences(cx *core.Scope, d draftSettings, names []string) []core.Node {
+	appearancePicker := ui.Select[string]{
+		Label: "窗口外观", TestID: "theme-picker",
+		Options: []ui.Option[string]{
+			{Value: config.AppearanceSystem, Label: "跟随系统"},
+			{Value: config.AppearanceLight, Label: "浅色"},
+			{Value: config.AppearanceDark, Label: "深色"},
+		},
+		Value:    func() string { return d.Get().appearance },
+		OnChange: func(mode string) { d.edit(func(v *preferences) { v.appearance = mode }) },
+	}
 	options := make([]ui.Option[string], 0, len(names))
 	for _, name := range names {
 		options = append(options, ui.Option[string]{Value: name, Label: name})
 	}
 	fontPicker := ui.Select[string]{Label: "字体名称", TestID: "font-picker", Searchable: true, SearchPlaceholder: "搜索系统字体", Empty: "没有匹配的字体", Placeholder: d.GetUntracked().font + "（不可用）", Options: options, Value: func() string { return d.Get().font }, OnChange: func(font string) { d.edit(func(v *preferences) { v.font = font }) }, Style: core.Style{Width: core.Pct(100)}}
-	modePicker := ui.Select[string]{Label: "窗口外观", TestID: "theme-picker", Options: []ui.Option[string]{{Value: "system", Label: "跟随系统"}, {Value: "light", Label: "浅色"}, {Value: "dark", Label: "深色"}}, Value: func() string { return d.Get().mode }, OnChange: func(mode string) { d.edit(func(v *preferences) { v.mode = mode }) }}
 	sizeField := core.Input{
 		Label: "字号（pt）", TestID: "font-size",
 		Value:    func() string { return d.Get().size },
@@ -156,7 +152,7 @@ func generalPreferences(cx *core.Scope, d draftSettings, names []string) []core.
 		}),
 	}
 	return []core.Node{
-		prefGroup(cx, sectionHeading(cx, "窗口外观"), modePicker, radiusPicker(cx, d)),
+		prefGroup(cx, sectionHeading(cx, "窗口外观"), appearancePicker),
 		prefGroup(cx, sectionHeading(cx, "终端字体"), fontPicker, text("字号（pt）", 13), sizeField),
 		core.Func(updatePreferences),
 	}

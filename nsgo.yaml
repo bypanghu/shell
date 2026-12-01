@@ -1,18 +1,19 @@
 name: shell
 id: dev.cyros.shell
-version: 0.1.1
+version: 0.1.2
 
 icon:
-  apple: assets/app.icns # an Icon Composer .icon; macOS also takes .icns
+  apple: assets/app.icns
 
 dev:
-  # native: this machine's backend; web: the browser; ios: a connected iPhone; ios_simulator; android: a connected device or emulator.
   target: native
-  # true, the default, rebuilds and restarts on save; false runs once and exits with the app.
   hot_reload: true
 
 build:
   output: dist
-  # true opens the output directory after building.
   open: false
   targets: [macos_arm64]
+
+apple:
+  info:
+    NSLocalNetworkUsageDescription: "连接内网服务器"

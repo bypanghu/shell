@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"cyros.com/shell/internal/config"
@@ -24,20 +25,37 @@ var (
 	errSession     = errors.New("SSH 服务器未能启动终端会话")
 )
 
+// PasswordResolver returns an owned password slice for OpenPassword to clear.
+// It is called at most once, and only after successful host key verification.
+// Any error it returns must be safe to show to the user.
+type PasswordResolver func(config.Profile) ([]byte, error)
+
+// ConfigPasswordResolver prepares an unlock without deriving a key or reading
+// the password. The caller owns passphrase and should clear it after OpenPassword
+// returns; do not modify it concurrently with the resolver.
+func ConfigPasswordResolver(passphrase []byte) PasswordResolver {
+	return func(p config.Profile) ([]byte, error) { return config.DecryptPassword(p, passphrase) }
+}
+
 // OpenPassword opens a verified SSH shell with only password authentication.
 // It deliberately does not execute SSH configuration directives or use agents.
-func OpenPassword(ctx context.Context, p config.Profile) (*Conn, error) {
+func OpenPassword(ctx context.Context, p config.Profile, resolve PasswordResolver) (*Conn, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	if p.AuthMethod() != config.AuthPassword {
+	switch p.AuthMethod() {
+	case config.AuthPassword, config.AuthConfigPassword:
+	default:
+		return nil, errHandshake
+	}
+	if resolve == nil {
 		return nil, errHandshake
 	}
 	check, err := hostVerifier()
 	if err != nil {
 		return nil, err
 	}
-	return openPassword(ctx, p, check, func() ([]byte, error) { return ReadPassword(p) })
+	return openPassword(ctx, p, check, resolve)
 }
 
 func hostVerifier() (ssh.HostKeyCallback, error) {
@@ -66,7 +84,7 @@ func hostVerifier() (ssh.HostKeyCallback, error) {
 	return check, nil
 }
 
-func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallback, password func() ([]byte, error)) (*Conn, error) {
+func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallback, resolve PasswordResolver) (*Conn, error) {
 	const timeout = 15 * time.Second
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -91,8 +109,17 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 		return nil, errDial
 	}
 
-	var verificationErr, lookupErr error
-	var checked, sent bool
+	const (
+		unchecked uint32 = iota
+		verified
+		unknown
+		wrongKey
+	)
+	// The SSH transport can run the host callback again during rekeying.
+	// Only the initial result is used for gating password retrieval.
+	var hostStatus atomic.Uint32
+	var lookupErr error
+	var sent bool
 	clientConfig := &ssh.ClientConfig{
 		User: p.User,
 		// Match OpenSSH's usual Ed25519-first order, excluding SHA-1 RSA.
@@ -102,27 +129,31 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 		},
 		HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
 			err := verify(host, remote, key)
-			if err != nil && !checked {
-				verificationErr = ErrHostKey
-				var unknown *knownhosts.KeyError
-				if errors.As(err, &unknown) && len(unknown.Want) == 0 {
-					verificationErr = ErrUnknownHost
+			if hostStatus.Load() == unchecked {
+				result := verified
+				if err != nil {
+					result = wrongKey
+					var keyErr *knownhosts.KeyError
+					if errors.As(err, &keyErr) && len(keyErr.Want) == 0 {
+						result = unknown
+					}
 				}
-			}
-			if err == nil {
-				checked = true
+				hostStatus.CompareAndSwap(unchecked, result)
 			}
 			return err
 		},
 		Auth: []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
-			if sent || ctx.Err() != nil {
+			if hostStatus.Load() != verified || sent || ctx.Err() != nil {
 				return "", errHandshake
 			}
 			sent = true
-			secret, err := password()
+			secret, err := resolve(p)
 			defer clear(secret)
 			if err != nil {
 				lookupErr = err
+				return "", errHandshake
+			}
+			if len(secret) == 0 || len(secret) > maxPasswordBytes {
 				return "", errHandshake
 			}
 			if ctx.Err() != nil {
@@ -138,8 +169,10 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case verificationErr != nil:
-			return nil, verificationErr
+		case hostStatus.Load() == unknown:
+			return nil, ErrUnknownHost
+		case hostStatus.Load() == wrongKey:
+			return nil, ErrHostKey
 		case lookupErr != nil:
 			return nil, lookupErr
 		default:

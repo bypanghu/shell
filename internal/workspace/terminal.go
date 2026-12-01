@@ -1,9 +1,6 @@
 package workspace
 
 import (
-	"strconv"
-	"strings"
-
 	"cyros.com/shell/internal/config"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
@@ -17,8 +14,8 @@ func (w *workspace) terminalNode(s *session) core.Node {
 			Terminal:  s.term,
 			Ref:       ref,
 			Font:      core.Font{Family: prefs.Font, Size: core.Points(prefs.Size)},
-			Theme:     nativeTerminalTheme(prefs.LightTheme, terminal.LightTheme()),
-			DarkTheme: nativeTerminalTheme(prefs.DarkTheme, terminal.DarkTheme()),
+			Theme:     nativeTerminalTheme(lightColors, lightColors.Text, lightColors.Terminal),
+			DarkTheme: nativeTerminalTheme(darkColors, darkColors.Gold, darkColors.ActiveInk),
 			AutoFocus: true, MinimumContrast: 4.5,
 			RightClickAction: terminal.RightClickContextMenu,
 			Padding:          terminal.Padding{X: 12, Y: terminalPaddingY},
@@ -46,8 +43,8 @@ func (w *workspace) terminalNode(s *session) core.Node {
 		}
 		return core.View{
 			Style:     core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Overflow: core.Hidden},
-			StyleFunc: func() core.Style { return core.Style{CornerRadius: cx.Theme().Radius} },
-			Children:  []core.Node{gutter, screen},
+			StyleFunc: paint(cx, framed),
+			Children:  []core.Node{terminalViewport(cx, gutter, screen)},
 		}
 	})
 }
@@ -77,25 +74,12 @@ func bindTerminalSelectionCopy(cx *core.Scope, ref *terminal.Ref) {
 	})
 }
 
-func nativeTerminalTheme(source config.TerminalTheme, fallback *terminal.Theme) *terminal.Theme {
-	theme := *fallback
-	theme.Background = terminalColor(source.Background, theme.Background)
-	theme.Foreground = terminalColor(source.Foreground, theme.Foreground)
-	theme.Cursor = terminalColor(source.Cursor, theme.Cursor)
-	theme.Selection = terminalColor(source.Selection, theme.Selection)
-	for i, value := range source.Palette {
-		theme.Palette[i] = terminalColor(value, theme.Palette[i])
+func nativeTerminalTheme(p config.Palette, cursor, cursorText string) *terminal.Theme {
+	theme := &terminal.Theme{Background: parseColor(p.Terminal), Foreground: parseColor(p.Text), Cursor: parseColor(cursor), CursorText: parseColor(cursorText), Selection: parseColor(p.TerminalSelection)}
+	for i, value := range p.ANSI {
+		theme.Palette[i] = parseColor(value)
 	}
-	return &theme
-}
-
-func terminalColor(value string, fallback core.Color) core.Color {
-	if len(value) == 7 && strings.HasPrefix(value, "#") {
-		if n, err := strconv.ParseUint(value[1:], 16, 24); err == nil {
-			return core.RGB(uint32(n))
-		}
-	}
-	return fallback
+	return theme
 }
 
 func configureTerminalCursor(opts terminal.Options, prefs config.Settings) terminal.Options {

@@ -1,14 +1,10 @@
 package workspace
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strconv"
 
-	"cyros.com/shell/internal/auth"
 	"cyros.com/shell/internal/config"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/terminal"
@@ -22,14 +18,8 @@ type profileEntry struct {
 	config.Profile
 }
 
-type profileConnect struct {
-	pending *core.Signal[int]
-	unknown *core.Signal[int]
-	cancel  context.CancelFunc
-}
-
 func (w *workspace) profiles(cx *core.Scope) core.Node {
-	state := profileConnect{pending: core.NewSignal(cx, -1), unknown: core.NewSignal(cx, -1)}
+	state := profileConnect{pending: core.NewSignal(cx, -1), unknown: core.NewSignal(cx, -1), unlocking: core.NewSignal(cx, false)}
 	entries := func() []profileEntry {
 		items := make([]profileEntry, len(w.settings.Profiles))
 		for i, p := range w.settings.Profiles {
@@ -62,7 +52,7 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 				core.Show{When: func() bool { return len(cards.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{
 						ContentFunc: func() string { return fmt.Sprintf("%d 个连接", len(cards.Get())) },
-						Style:       core.Style{FontSize: 12, Padding: core.Symmetric(3, 9), CornerRadius: 999},
+						Style:       core.Style{FontSize: 12, Padding: core.Symmetric(3, 9), CornerRadius: appCornerRadius},
 						StyleFunc:   paint(cx, func(p palette) core.Style { return core.Style{Color: p.muted, Background: p.control} }),
 					}
 				}},
@@ -82,7 +72,7 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 						StyleFunc: hostCardSurface(cx),
 						Children: []core.Node{
 							core.View{
-								Style:     core.Style{Width: core.Pt(48), Height: core.Pt(48), CornerRadius: 12, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+								Style:     core.Style{Width: core.Pt(48), Height: core.Pt(48), CornerRadius: appCornerRadius, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 								StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Background: p.control} }),
 								Children:  []core.Node{ui.Icon(lucide.Server, 22, func() core.Color { return paint(cx, mutedStyle)().Color })},
 							},
@@ -92,7 +82,7 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 								StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} }),
 							},
 							core.Text{
-								Content:   "添加常用 SSH 服务器，支持钥匙串密码、私钥与交互式认证。",
+								Content:   "添加常用 SSH 服务器，可使用交互式认证、私钥、钥匙串密码或加密配置文件。",
 								Style:     core.Style{FontSize: 13, TextAlign: core.TextAlignCenter},
 								StyleFunc: paint(cx, mutedStyle),
 							},
@@ -113,16 +103,20 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 		}}},
 		core.Show{When: func() bool { return target.Get() != nil }, Then: func(dialog *core.Scope) core.Node {
 			edit := target.GetUntracked()
-			return w.hostEditorDialog(dialog, edit.index, func(saved bool) {
+			return w.hostEditorDialog(dialog, edit.index, func(result hostEditResult) {
 				target.Set(nil)
-				if saved {
-					if state.unknown.GetUntracked() == edit.index {
+				if result != hostCanceled {
+					if result == hostDeleted || state.unknown.GetUntracked() == edit.index {
 						state.unknown.Set(-1)
 					}
 					cards.Set(entries())
 				}
 				// The modal must be removed before a node behind it can take focus.
-				cx.Post(edit.opener.Focus)
+				if result == hostDeleted {
+					cx.Post(add.Focus)
+				} else {
+					cx.Post(edit.opener.Focus)
+				}
 			})
 		}},
 	}}
@@ -190,7 +184,7 @@ func authIcon(method string) func() *core.SVG {
 	switch method {
 	case config.AuthKey:
 		return lucide.KeyRound
-	case config.AuthPassword:
+	case config.AuthPassword, config.AuthConfigPassword:
 		return lucide.Lock
 	default:
 		return lucide.ShieldCheck
@@ -200,16 +194,12 @@ func authIcon(method string) func() *core.SVG {
 func (w *workspace) profileCard(list, cx *core.Scope, state *profileConnect, item func() profileEntry, edit func(int, *core.Ref)) core.Node {
 	i := item().index // Profiles are appended or updated in place; the slot is stable.
 	id := strconv.Itoa(i)
-	address := func() string {
-		p := item()
-		endpoint := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
-		if p.User != "" {
-			return p.User + "@" + endpoint
-		}
-		return endpoint
-	}
+	address := func() string { return profileAddress(item().Profile) }
 	isPending := func() bool { return state.pending.Get() == i }
 	connectText := func() string {
+		if isPending() && state.unlocking.Get() {
+			return "等待解锁"
+		}
 		if isPending() {
 			return "停止连接"
 		}
@@ -219,7 +209,7 @@ func (w *workspace) profileCard(list, cx *core.Scope, state *profileConnect, ite
 	return core.View{TestID: "host-card-" + id, Style: core.Style{Padding: core.All(16), Gap: 14}, StyleFunc: hostCardSurface(cx), Children: []core.Node{
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
 			core.View{
-				Style: core.Style{Width: core.Pt(34), Height: core.Pt(34), CornerRadius: 8, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0},
+				Style: core.Style{Width: core.Pt(34), Height: core.Pt(34), CornerRadius: appCornerRadius, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0},
 				StyleFunc: paint(cx, func(p palette) core.Style {
 					amount := uint32(16)
 					if cx.Dark() {
@@ -240,7 +230,7 @@ func (w *workspace) profileCard(list, cx *core.Scope, state *profileConnect, ite
 		}},
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, Children: []core.Node{
 			core.View{
-				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, Padding: core.Symmetric(4, 8), CornerRadius: 6, BorderWidth: 1},
+				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, Padding: core.Symmetric(4, 8), CornerRadius: appCornerRadius, BorderWidth: 1},
 				StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Background: p.ground, BorderColor: p.border} }),
 				Children: []core.Node{
 					core.Dynamic(func(badge *core.Scope) core.Node {
@@ -255,23 +245,32 @@ func (w *workspace) profileCard(list, cx *core.Scope, state *profileConnect, ite
 			StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Borders: core.Edges{Top: 1}, BorderColor: p.border} }),
 			Children: []core.Node{
 				hostConnectButton(cx, "connect-host-"+id, connectText, func() string { return connectText() + " " + item().Label },
-					isPending, func() bool { n := state.pending.Get(); return n >= 0 && n != i }, func() {
+					isPending, func() bool { n := state.pending.Get(); return n >= 0 && (n != i || state.unlocking.Get()) }, func() {
 						if state.pending.GetUntracked() == i {
 							state.cancel()
 							return
 						}
-						w.connectProfile(list, state, i, item().Profile)
+						p := item().Profile
+						w.withHostPermission(list, state, i, p.Host, func() { w.connectProfile(list, state, i, p) })
 					}),
 				hostEditButton(cx, editRef, "edit-host-"+id, func() string { return "编辑主机 " + item().Label },
 					func() { edit(i, editRef) }),
 			},
 		},
 		core.Show{When: isPending, Then: func(cx *core.Scope) core.Node {
-			return core.Text{Role: core.RoleStatus, Content: "正在连接…", Style: core.Style{FontSize: 12.5}, StyleFunc: paint(cx, mutedStyle)}
+			return core.Text{Role: core.RoleStatus, ContentFunc: func() string {
+				if state.unlocking.Get() {
+					return "请在系统窗口输入解锁口令。"
+				}
+				return "正在连接…"
+			}, Style: core.Style{FontSize: 12.5}, StyleFunc: paint(cx, mutedStyle)}
 		}},
 		core.Show{When: func() bool { return state.unknown.Get() == i }, Then: func(cx *core.Scope) core.Node {
 			label := func() string { return "使用交互式 SSH 验证指纹" }
-			return hostCardButton(cx, nil, "verify-host-"+id, label, label, nil, func() { w.verifyProfile(item().Profile) })
+			return hostCardButton(cx, nil, "verify-host-"+id, label, label, nil, func() {
+				p := item().Profile
+				w.withHostPermission(list, state, i, p.Host, func() { w.verifyProfile(p) })
+			})
 		}},
 	}}
 }
@@ -339,51 +338,6 @@ func hostCardButton(cx *core.Scope, ref *core.Ref, id string, content, label fun
 	}
 }
 
-func (w *workspace) connectProfile(cx *core.Scope, state *profileConnect, index int, p config.Profile) {
-	if state.pending.GetUntracked() >= 0 {
-		return
-	}
-	if p.AuthMethod() != config.AuthPassword {
-		w.openProfileCommand(p)
-		return
-	}
-	w.notice.Set("")
-	state.unknown.Set(-1)
-	state.pending.Set(index)
-	ctx, cancel := context.WithCancel(cx.Context())
-	state.cancel = cancel
-	go func() {
-		conn, err := auth.OpenPassword(ctx, p)
-		var release func() bool
-		if conn != nil {
-			// Close a successful result if its list unmounts before the UI can
-			// claim it. An abandoned connection must not reach the workspace.
-			release = context.AfterFunc(ctx, func() { _ = conn.Close() })
-		}
-		cx.Post(func() {
-			defer cancel()
-			state.pending.Set(-1)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				if errors.Is(err, auth.ErrUnknownHost) {
-					state.unknown.Set(index)
-				}
-				if errors.Is(err, context.DeadlineExceeded) {
-					w.notice.Set("连接 SSH 服务器超时")
-				} else {
-					w.notice.Set(err.Error())
-				}
-				return
-			}
-			if release() {
-				w.open(p.Label, terminal.Options{Conn: conn})
-			}
-		})
-	}()
-}
-
 func (w *workspace) openProfileCommand(p config.Profile) {
 	cmd, err := p.Command()
 	if err != nil {
@@ -394,7 +348,7 @@ func (w *workspace) openProfileCommand(p config.Profile) {
 }
 
 func (w *workspace) verifyProfile(p config.Profile) {
-	p.Auth, p.CredentialID = config.AuthInteractive, ""
+	p.Auth, p.CredentialID, p.EncryptedPassword = config.AuthInteractive, "", nil
 	cmd, err := p.Command()
 	if err != nil {
 		w.notice.Set(err.Error())

@@ -1,114 +1,41 @@
 package config
 
-import (
-	"encoding/json"
-	strictjson "encoding/json/v2"
-	"errors"
-	"fmt"
-	"io"
-	"strings"
-	"unicode/utf8"
-)
-
-// TerminalTheme contains terminal colors independent of the app's appearance and accent.
-// Palette is in ANSI order: black, red, green, yellow, blue, magenta, cyan, white,
-// followed by the bright variants in the same order.
-type TerminalTheme struct {
-	Name       string     `json:"name"`
-	Background string     `json:"background"`
-	Foreground string     `json:"foreground"`
-	Cursor     string     `json:"cursor"`
-	Selection  string     `json:"selection"`
-	Palette    [16]string `json:"palette"`
+// Palette defines one built-in appearance. All colors use #RRGGBB.
+// ANSI holds the normal eight terminal colors, then their bright variants.
+type Palette struct {
+	Shell, Panel, Terminal, Border string
+	Text, Muted, Gold, ActiveInk   string
+	Control, Selected              string
+	GoldHover, GoldPressed         string
+	TerminalSelection              string
+	ANSI                           [16]string
 }
 
-func (t TerminalTheme) Validate() error {
-	if !utf8.ValidString(t.Name) || !validText(t.Name) {
-		return errors.New("请输入有效的终端主题名称")
+// LightPalette shares the gold action colors with the dark appearance but
+// uses darker ANSI inks and a darker cursor for a light terminal canvas.
+func LightPalette() Palette {
+	p := CurrentPalette()
+	p.Shell, p.Panel, p.Terminal, p.Border = "#F5F7F9", "#FFFFFF", "#F5F7F9", "#DEE0E1"
+	p.Text, p.Muted, p.Control, p.Selected = "#252A23", "#535C50", "#F1F3EE", "#DFE4DA"
+	p.TerminalSelection = "#E5D797"
+	p.ANSI = [16]string{
+		"#252A23", "#9C3933", "#406527", "#805D12", "#305F99", "#864578", "#266C69", "#CDD1C7",
+		"#60695C", "#AE4240", "#487333", "#906818", "#3869AB", "#914F87", "#277B76", "#F9FAF6",
 	}
-	for _, field := range []struct{ key, value string }{
-		{"background", t.Background}, {"foreground", t.Foreground},
-		{"cursor", t.Cursor}, {"selection", t.Selection},
-	} {
-		if !color.MatchString(field.value) {
-			return fmt.Errorf("主题颜色 %s 必须使用 #RRGGBB 格式", field.key)
-		}
-	}
-	for i, c := range t.Palette {
-		if !color.MatchString(c) {
-			return fmt.Errorf("主题颜色 palette[%d] 必须使用 #RRGGBB 格式", i)
-		}
-	}
-	return nil
+	return p
 }
 
-func validateCustomThemes(themes []TerminalTheme) error {
-	seen := make(map[string]bool, len(themes))
-	for _, theme := range themes {
-		if err := theme.Validate(); err != nil {
-			return fmt.Errorf("自定义终端主题：%w", err)
-		}
-		name := strings.TrimSpace(theme.Name)
-		if seen[name] {
-			return fmt.Errorf("终端主题名称重复：%s", name)
-		}
-		seen[name] = true
+// CurrentPalette returns the original dark palette.
+func CurrentPalette() Palette {
+	const gold = "#FFDA4D"
+	return Palette{
+		Shell: "#161816", Panel: "#1E201D", Terminal: "#1E201D", Border: "#4E534C",
+		Text: "#D7DAD3", Muted: "#B3B9AE", Gold: gold, ActiveInk: "#211D10",
+		Control: "#30342F", Selected: "#40463D",
+		GoldHover: "#FFE477", GoldPressed: "#EAC13F", TerminalSelection: "#776338",
+		ANSI: [16]string{
+			"#302D26", "#F08B81", "#9ECE79", "#E7BD65", "#89B4E8", "#D5A5DF", "#83C8BD", "#E4DFD2",
+			"#8C8679", "#FFABA3", "#BCE796", gold, "#A9CAFF", "#ECC2F4", "#A9E4DB", "#FFFDF5",
+		},
 	}
-	return nil
-}
-
-// UnmarshalJSON treats a theme as one complete value, even in settings seeded
-// with defaults. The v2 decoder rejects duplicate keys and requires exactly
-// 16 array elements instead of silently padding or truncating the palette.
-func (t *TerminalTheme) UnmarshalJSON(data []byte) error {
-	type plainTheme TerminalTheme
-	var decoded plainTheme
-	if err := strictjson.Unmarshal(data, &decoded, strictjson.RejectUnknownMembers(true)); err != nil {
-		return err
-	}
-	*t = TerminalTheme(decoded)
-	return nil
-}
-
-const (
-	themeKind     = "terminal-theme"
-	themeVersion  = 1
-	maxThemeBytes = 64 << 10
-)
-
-type themeDocument struct {
-	Kind    string        `json:"kind"`
-	Version int           `json:"version"`
-	Theme   TerminalTheme `json:"theme"`
-}
-
-// ImportTheme reads one portable terminal theme, not an app settings file or SSH backup.
-func ImportTheme(r io.Reader) (TerminalTheme, error) {
-	b, err := readBounded(r, maxThemeBytes, "终端主题文件超过 64 KiB")
-	if err != nil {
-		return TerminalTheme{}, err
-	}
-	var doc themeDocument
-	if err := strictjson.Unmarshal(b, &doc, strictjson.RejectUnknownMembers(true)); err != nil {
-		return TerminalTheme{}, fmt.Errorf("终端主题文件格式无效：%w", err)
-	}
-	if doc.Kind != themeKind || doc.Version != themeVersion {
-		return TerminalTheme{}, errors.New("不是受支持的终端主题文件")
-	}
-	if err := doc.Theme.Validate(); err != nil {
-		return TerminalTheme{}, err
-	}
-	return doc.Theme, nil
-}
-
-// ExportTheme serializes one theme without settings, appearance or profiles.
-func ExportTheme(theme TerminalTheme) ([]byte, error) {
-	if err := theme.Validate(); err != nil {
-		return nil, err
-	}
-	b, err := json.MarshalIndent(themeDocument{Kind: themeKind, Version: themeVersion, Theme: theme}, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(b, '\n'), nil
 }

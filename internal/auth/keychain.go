@@ -1,4 +1,4 @@
-// Package auth provides local Keychain storage and verified SSH password sessions.
+// Package auth provides local SSH password storage access and verified SSH sessions.
 package auth
 
 import (
@@ -12,12 +12,13 @@ import (
 	"cyros.com/shell/internal/config"
 )
 
-const maxPasswordBytes = 4096
+const maxPasswordBytes = config.MaxSSHPasswordBytes
 
 var (
-	errPasswordLength = errors.New("请输入 1–4096 字节的 SSH 密码")
-	ErrUnavailable    = errors.New("无法使用 macOS 钥匙串")
-	ErrMissing        = errors.New("钥匙串中没有此连接的密码，请在编辑页重新保存")
+	errPasswordLength          = errors.New("请输入 1–4096 字节的 SSH 密码")
+	errSecurePromptUnavailable = errors.New("无法打开安全输入窗口")
+	ErrUnavailable             = errors.New("无法使用 macOS 钥匙串")
+	ErrMissing                 = errors.New("钥匙串中没有此连接的密码，请在编辑页重新保存")
 )
 
 // NewCredentialID is independent of user-controlled connection fields. A new

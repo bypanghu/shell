@@ -1,14 +1,15 @@
 package main
 
 import (
+	"testing"
+
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"testing"
 )
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
-func TestFollowSystem(t *testing.T) {
+func TestAppearanceFollowsSystem(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("headless system appearance simulation")
 	}
@@ -19,17 +20,17 @@ func TestFollowSystem(t *testing.T) {
 	bg := func() core.Color { return app.Find("id:workspace").Style.Background }
 	before := bg()
 	if before != core.RGB(0xF5F7F9) || app.Find("id:session-strip").Style.Background != before {
-		t.Fatal("light workspace and header must share the fixed neutral color")
+		t.Fatal("workspace and header must start light on a light system")
 	}
 	env.Dark = true
 	app.SetEnvironment(env)
-	if bg() == before {
-		t.Fatal("system appearance did not update the workspace")
+	if bg() != core.RGB(0x161816) {
+		t.Fatal("workspace did not adopt dark system appearance")
 	}
 	env.Dark = false
 	app.SetEnvironment(env)
 	if bg() != before {
-		t.Fatal("did not restore light appearance")
+		t.Fatal("light system appearance changed the workspace")
 	}
 }
 
@@ -37,7 +38,7 @@ func TestWorkspace(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SHELL", "/bin/sh")
 	app := nsgotest.StartApp(t, application, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}), nsgotest.Size(1200, 760))
-	app.Find("role:tab 1 · 本地 Shell")
+	app.Find("role:tab 1 · Local Shell")
 	app.Screenshot("workspace.png")
 	if app.Find("id:sidebar").Frame.Size.Width >= 60 {
 		t.Fatal("sidebar must start and remain collapsed")
@@ -106,22 +107,8 @@ func TestWorkspace(t *testing.T) {
 	app.Press("role:button 设置")
 	prefs := app.Surface("title:设置")
 	prefs.Find("role:button 检查更新")
-	prefs.Press("id:theme-picker")
-	prefs.Press("text:深色")
-	prefs.Press("role:button 取消保存")
-	prefs.Find("text:跟随系统")
-	prefs.Press("id:theme-picker")
-	prefs.Press("text:深色")
-	prefs.Press("role:button 保存并应用")
-	prefs.Find("role:button 保存")
-	prefs.Screenshot("settings-dark.png")
-	prefs.Press("id:theme-picker")
-	prefs.Press("text:浅色")
-	prefs.Press("id:font-picker")
-	prefs.Press("role:option Menlo")
-	prefs.Press("role:button 保存并应用")
-	prefs.Screenshot("settings-light.png")
-	app.Find("role:button 关闭会话 1 · 本地 Shell")
+	prefs.Screenshot("settings.png")
+	app.Find("role:button 关闭会话 1 · Local Shell")
 	app.Press("id:session-close-1")
 	app.Find("text:没有打开的会话")
 }
@@ -175,6 +162,6 @@ func TestSessionTabs(t *testing.T) {
 	assertSelected("id:session-tab-3")
 	app.Press("id:session-close-3")
 	app.Find("text:没有打开的会话")
-	app.Press("role:button 打开本地 Shell")
+	app.Press("role:button 打开Local Shell")
 	assertSelected("id:session-tab-7")
 }

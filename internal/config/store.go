@@ -45,14 +45,24 @@ func Load(path string) (Settings, error) {
 	}
 	defer f.Close()
 	// Default optional fields before decoding older files, preserving explicit false.
-	// Ignore legacy "primary" from older settings files now that app accent is fixed in code.
+	// Accept the retired style keys without interpreting their values.
+	// Appearance was also ignored for a time; migrate its known values only.
 	loaded := struct {
 		Settings
-		LegacyPrimary *string `json:"primary"`
+		Appearance         json.RawMessage `json:"appearance"`
+		LegacyPrimary      json.RawMessage `json:"primary"`
+		LegacyCornerRadius json.RawMessage `json:"corner_radius"`
+		LegacyLightTheme   json.RawMessage `json:"light_theme"`
+		LegacyDarkTheme    json.RawMessage `json:"dark_theme"`
+		LegacyCustomThemes json.RawMessage `json:"custom_themes"`
 	}{Settings: Defaults()}
 	loaded.Version, loaded.Font, loaded.Size, loaded.Profiles = 0, "", 0, nil
 	if err := decode(f, &loaded); err != nil {
 		return s, err
+	}
+	var appearance string
+	if len(loaded.Appearance) != 0 && json.Unmarshal(loaded.Appearance, &appearance) == nil && validAppearance(appearance) {
+		loaded.Settings.Appearance = appearance
 	}
 	if err := loaded.Settings.Validate(); err != nil {
 		return s, err
@@ -89,20 +99,44 @@ func Save(path string, s Settings) error {
 	return os.Rename(f.Name(), path)
 }
 
-type backup struct {
-	Version  int       `json:"version"`
-	Profiles []Profile `json:"profiles"`
+// Deliberately list portable fields so new local credential fields can never
+// accidentally appear in a backup.
+type portableProfile struct {
+	Label    string `json:"label"`
+	Host     string `json:"host"`
+	User     string `json:"user,omitempty"`
+	Port     int    `json:"port"`
+	Color    string `json:"color"`
+	Protocol string `json:"protocol,omitempty"`
+}
+
+type backup[T any] struct {
+	Version  int `json:"version"`
+	Profiles []T `json:"profiles"`
+}
+
+// Continue to accept known local selectors added to old backups, but never
+// interpret them. Unknown fields (including plaintext passwords) still fail.
+type importedProfile struct {
+	portableProfile
+	IgnoredAuth              string             `json:"auth"`
+	IgnoredIdentityPath      string             `json:"identity_path"`
+	IgnoredCredentialID      string             `json:"credential_id"`
+	IgnoredEncryptedPassword *EncryptedPassword `json:"encrypted_password"`
 }
 
 func Import(r io.Reader) ([]Profile, error) {
-	var b backup
+	var b backup[importedProfile]
 	if err := decode(r, &b); err != nil {
 		return nil, err
 	}
 	if b.Version != 1 || b.Profiles == nil {
 		return nil, errors.New("不是受支持的 SSH 连接备份")
 	}
-	ps := portableProfiles(b.Profiles)
+	ps := make([]Profile, len(b.Profiles))
+	for i, p := range b.Profiles {
+		ps[i] = Profile{Label: p.Label, Host: p.Host, User: p.User, Port: p.Port, Color: p.Color, Protocol: p.Protocol}
+	}
 	if err := validateProfiles(ps); err != nil {
 		return nil, err
 	}
@@ -113,17 +147,9 @@ func Export(ps []Profile) ([]byte, error) {
 	if err := validateProfiles(ps); err != nil {
 		return nil, err
 	}
-	return json.MarshalIndent(backup{1, portableProfiles(ps)}, "", "  ")
-}
-
-// A backup cannot choose an identity on the importing device, even when
-// someone adds local settings fields to the backup by hand. Both directions
-// use a copy so they never modify the active local profiles.
-func portableProfiles(ps []Profile) []Profile {
-	out := make([]Profile, len(ps))
+	portable := make([]portableProfile, len(ps))
 	for i, p := range ps {
-		p.Auth, p.IdentityPath, p.CredentialID = "", "", ""
-		out[i] = p
+		portable[i] = portableProfile{Label: p.Label, Host: p.Host, User: p.User, Port: p.Port, Color: p.Color, Protocol: p.Protocol}
 	}
-	return out
+	return json.MarshalIndent(backup[portableProfile]{1, portable}, "", "  ")
 }

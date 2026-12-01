@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +18,7 @@ type hostEditorTarget struct {
 	opener *core.Ref
 }
 
-func (w *workspace) hostEditorDialog(cx *core.Scope, index int, done func(saved bool)) core.Node {
+func (w *workspace) hostEditorDialog(cx *core.Scope, index int, done func(hostEditResult)) core.Node {
 	original := config.Profile{Port: 22, Color: "#69B6AD"}
 	title := "新建主机"
 	if index >= 0 {
@@ -31,7 +30,7 @@ func (w *workspace) hostEditorDialog(cx *core.Scope, index int, done func(saved 
 		NoCloseOnBackdropPress: true,
 		OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
-				done(false)
+				done(hostCanceled)
 			}
 		},
 		LayerStyle:    core.Style{PaddingEnv: core.EnvAll(core.EnvSafeArea)},
@@ -47,7 +46,7 @@ func (w *workspace) hostEditorDialog(cx *core.Scope, index int, done func(saved 
 	}
 }
 
-func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original config.Profile, done func(saved bool)) core.Node {
+func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original config.Profile, done func(hostEditResult)) core.Node {
 	message := core.NewSignal(cx, "")
 	report := func(s string) { message.Set(s) }
 	label, host, user := original.Label, original.Host, original.User
@@ -56,45 +55,36 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 	identity := core.NewSignal(cx, original.IdentityPath)
 	protocol := core.NewSignal(cx, config.ProtocolSSH)
 	method := core.NewSignal(cx, original.AuthMethod())
-	// Never populate the field from Keychain or store its value in a profile.
-	var password []byte
-	passwordReady := core.NewSignal(cx, false)
-	clearPassword := func() { clear(password); password = nil }
-	cx.Cleanup(clearPassword)
-	forgetDraft := func() { clearPassword(); passwordReady.Set(false) }
-	lifetime := cx.Context()
-	promptPassword := func() {
-		err := auth.PromptPassword(func(secret []byte, err error) {
-			release := context.AfterFunc(lifetime, func() { clear(secret) })
-			cx.Post(func() {
-				if !release() {
-					return
-				}
-				if err != nil {
-					report(err.Error())
-				} else if secret != nil {
-					clearPassword()
-					password = secret
-					passwordReady.Set(true)
-					report("")
-				}
-			})
-		})
-		if err != nil {
-			report(err.Error())
+	keychainPassword := newHostSecret(cx)
+	encrypted := newEncryptedPasswordDraft(cx)
+	forgetDraft := func() {
+		keychainPassword.reset()
+		encrypted.reset()
+		report("")
+	}
+
+	endpoint := func() (config.Profile, error) {
+		n, err := strconv.Atoi(strings.TrimSpace(port))
+		return config.Profile{Host: strings.TrimSpace(host), User: strings.TrimSpace(user), Port: n}, err
+	}
+	changeEndpoint := func(field *string, value string) {
+		before, _ := endpoint()
+		*field = value
+		after, _ := endpoint()
+		if !after.SameEndpoint(before) {
+			encrypted.reset()
 		}
+		encrypted.sameEndpoint.Set(after.SameEndpoint(original))
 	}
 
 	save := func() {
-		n, err := strconv.Atoi(strings.TrimSpace(port))
+		p, err := endpoint()
 		if err != nil {
 			report("端口必须是整数")
 			return
 		}
-		p := config.Profile{
-			Label: strings.TrimSpace(label), Host: strings.TrimSpace(host), User: strings.TrimSpace(user),
-			Port: n, Color: color.GetUntracked(), Protocol: protocol.GetUntracked(), Auth: method.GetUntracked(),
-		}
+		p.Label, p.Color = strings.TrimSpace(label), color.GetUntracked()
+		p.Protocol, p.Auth = protocol.GetUntracked(), method.GetUntracked()
 		if p.Auth == config.AuthKey {
 			p.IdentityPath = identity.GetUntracked()
 		}
@@ -104,13 +94,25 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 				report(auth.ErrUnavailable.Error())
 				return
 			}
-			if len(password) > 0 {
+			if len(keychainPassword.value) > 0 {
 				newPassword = true
 				p.CredentialID = auth.NewCredentialID()
 			} else if original.AuthMethod() == config.AuthPassword && p.SameEndpoint(original) {
 				p.CredentialID = original.CredentialID
 			} else {
 				report("请为此主机、端口和用户名输入 SSH 密码")
+				return
+			}
+		}
+		if w.loadErr != nil {
+			// Report the load failure without handling either saved credential.
+			report(w.saveSettings(w.settings).Error())
+			return
+		}
+		if p.Auth == config.AuthConfigPassword {
+			p.EncryptedPassword, err = encrypted.seal(p, original)
+			if err != nil {
+				report(err.Error())
 				return
 			}
 		}
@@ -125,13 +127,8 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 			report(err.Error())
 			return
 		}
-		if w.loadErr != nil {
-			// Report the load failure without touching Keychain.
-			report(w.saveSettings(s).Error())
-			return
-		}
 		if newPassword {
-			if err := auth.StorePassword(p, password); err != nil {
+			if err := auth.StorePassword(p, keychainPassword.value); err != nil {
 				report(err.Error())
 				return
 			}
@@ -145,34 +142,50 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 			report(msg)
 			return
 		}
-		clearPassword()
+		forgetDraft()
 		w.notice.Set("")
 		if original.CredentialID != "" && original.CredentialID != p.CredentialID && auth.Available {
 			if err := auth.DeletePassword(original); err != nil {
 				w.notice.Set(cleanupError)
 			}
 		}
-		done(true)
+		done(hostSaved)
 	}
 
 	// AppKit normally reserves Escape for its focused text editor; only the
 	// focused input should forward it. Popup Escape remains handled by NSGo.
-	cancel := func() { done(false) }
+	cancel := func() {
+		forgetDraft()
+		done(hostCanceled)
+	}
 	inputKey := func(key string) {
 		if strings.EqualFold(key, "escape") {
 			cancel()
 		}
 	}
 	cx.OnKeyWith("mod+enter", core.KeyOptions{When: core.KeyAlways}, save)
+	hostField := func(name string, value *string, autofocus bool) core.Node {
+		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{text(name, 13),
+			hostInputStyle(cx, core.Input{Label: name, TestID: name, DefaultValue: *value, AutoFocus: autofocus,
+				OnChange: func(v string) {
+					if value == &label {
+						*value = v
+					} else {
+						changeEndpoint(value, v)
+					}
+				}, OnKeyPress: inputKey}),
+		}}
+	}
 	fields := core.View{Style: core.Style{Padding: core.Edges{Top: 2, Right: 24, Bottom: 4, Left: 24}, Gap: 12}, Children: []core.Node{
-		hostField(cx, "连接名称", &label, true, inputKey),
-		hostRow(core.View{Style: fill, Children: []core.Node{hostField(cx, "主机或 IP 地址", &host, false, inputKey)}}, core.View{Style: core.Style{Width: core.Pt(88)}, Children: []core.Node{hostField(cx, "端口", &port, false, inputKey)}}),
-		hostField(cx, "用户名（可留空）", &user, false, inputKey),
+		hostField("连接名称", &label, true),
+		hostRow(core.View{Style: fill, Children: []core.Node{hostField("主机或 IP 地址", &host, false)}}, core.View{Style: core.Style{Width: core.Pt(88)}, Children: []core.Node{hostField("端口", &port, false)}}),
+		hostField("用户名（可留空）", &user, false),
 		hostRow(hostSelect(cx, "协议", protocol, []base.SelectItem{{Value: config.ProtocolSSH, Title: "SSH"}}, nil), colorField(cx, "标签颜色", color)),
 		hostSelect(cx, "认证方式", method, []base.SelectItem{
 			{Value: config.AuthInteractive, Title: authLabel(config.AuthInteractive)},
 			{Value: config.AuthKey, Title: authLabel(config.AuthKey)},
 			{Value: config.AuthPassword, Title: authLabel(config.AuthPassword), Disabled: !auth.Available},
+			{Value: config.AuthConfigPassword, Title: authLabel(config.AuthConfigPassword), Disabled: !auth.SecurePromptAvailable()},
 		}, forgetDraft),
 		core.Dynamic(func(*core.Scope) core.Node {
 			switch method.Get() {
@@ -187,9 +200,11 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 				}
 				return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
 					text("SSH 密码", 13),
-					hostRow(button("输入 SSH 密码…", promptPassword), core.Show{When: passwordReady.Get, Then: func(*core.Scope) core.Node { return hint("已输入，尚未保存") }}),
+					keychainPassword.control("输入 SSH 密码…", auth.PromptPassword, report),
 					hint(description),
 				}}
+			case config.AuthConfigPassword:
+				return encrypted.fields(original, report)
 			default:
 				return hint("使用系统 OpenSSH；密码、密钥口令和二次验证在终端中输入。")
 			}
@@ -200,13 +215,14 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 		core.Scroll{Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{fields}},
 		core.View{Style: core.Style{Padding: core.Symmetric(12, 24), Gap: 8}, Children: []core.Node{
 			core.Show{When: func() bool { return message.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{Role: core.RoleStatus, LiveRegion: core.LiveRegionAssertive, ContentFunc: message.Get,
+				return core.Text{TestID: "host-editor-message", Role: core.RoleStatus, LiveRegion: core.LiveRegionAssertive, ContentFunc: message.Get,
 					Style: core.Style{FontSize: 13, Padding: core.All(8)}, StyleFunc: paint(cx, func(p palette) core.Style {
 						return core.Style{Color: p.ink, Background: p.control, CornerRadius: cx.Theme().Radius}
 					})}
 			}},
 			core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-				button("取消", cancel), w.primaryButton("保存主机", save),
+				core.Show{When: func() bool { return i >= 0 }, Then: func(sc *core.Scope) core.Node { return w.deleteHostButton(sc, original, report, done) }},
+				spacer(), button("取消", cancel), w.primaryButton("保存主机", save),
 			}},
 		}},
 	}}
@@ -246,6 +262,8 @@ func authLabel(method string) string {
 		return "SSH 密钥"
 	case config.AuthPassword:
 		return "钥匙串密码"
+	case config.AuthConfigPassword:
+		return "密码（加密配置文件）"
 	default:
 		return "交互式"
 	}
@@ -253,13 +271,6 @@ func authLabel(method string) string {
 
 func hostRow(children ...core.Node) core.Node {
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: children}
-}
-
-func hostField(cx *core.Scope, label string, value *string, autofocus bool, inputKey func(string)) core.Node {
-	return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{text(label, 13),
-		hostInputStyle(cx, core.Input{Label: label, TestID: label, DefaultValue: *value, AutoFocus: autofocus,
-			OnChange: func(v string) { *value = v }, OnKeyPress: inputKey}),
-	}}
 }
 
 func hostInput(cx *core.Scope, label string, value func() string, change, inputKey func(string)) core.Node {

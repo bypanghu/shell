@@ -5,5 +5,5 @@ import _ "embed"
 
 // HeaderIcon is the original 128px PNG rendition (ic07) from app.icns.
 //
-//go:embed header-icon.png
+//go:embed app.png
 var HeaderIcon []byte

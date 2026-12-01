@@ -36,10 +36,12 @@ func TestTerminalGutterFollowsBufferAndHeight(t *testing.T) {
 			}
 			initial := check(1)
 			app.Resize(420, 520)
+			app.Advance(terminalResizeDelay)
 			if n := check(1); n <= initial {
 				t.Fatalf("growing height left %d rows (was %d)", n, initial)
 			}
 			app.Resize(420, 220)
+			app.Advance(terminalResizeDelay)
 			rows := check(1)
 			if rows >= initial {
 				t.Fatalf("shrinking height left %d rows (was %d)", rows, initial)

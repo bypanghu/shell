@@ -5,18 +5,16 @@ import (
 	"strconv"
 	"strings"
 
-	"cyros.com/shell/internal/config"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// Hardcoded application accent palette (not user-configurable).
 var (
-	appAccent        = parseColor(config.BabyBlue600)
-	appAccentHover   = parseColor(config.BabyBlue700)
-	appAccentPressed = parseColor(config.BabyBlue800)
-	appAccentInk     = core.RGB(0xffffff)
+	appAccent        = parseColor(darkColors.Gold)
+	appAccentHover   = parseColor(darkColors.GoldHover)
+	appAccentPressed = parseColor(darkColors.GoldPressed)
+	appAccentInk     = parseColor(darkColors.ActiveInk)
 )
 
 func parseColor(hex string) core.Color {
@@ -37,23 +35,9 @@ func tint(c, to core.Color, amount uint32) core.Color {
 	return core.Color(result | 255)
 }
 
-// Keep NSGo controls (focus rings, selected options and color tools) on the
-// hardcoded app accent, in either window.
+// A settings window has its own theme scope; native appearance is app-wide.
 func (w *workspace) bindAccent(cx *core.Scope) {
-	cx.SetTheme(core.DefaultTheme())
-	cx.Effect(func() {
-		th := core.DefaultTheme()
-		th.Radius = w.radius.Get()
-		for _, p := range []*core.Palette{&th.Light, &th.Dark} {
-			p.Accent, p.AccentText, p.AccentHover, p.AccentPressed = appAccent, appAccentInk, appAccentHover, appAccentPressed
-			p.Focus, p.Selection = appAccent.Faded(.75), appAccent.Faded(.22)
-			p.SurfacePressed = appAccent.Faded(.28)
-			p.SetColor("accentFill", appAccent)
-			p.SetColor("primary", appAccent)
-			p.SetColor("primary-foreground", appAccentInk)
-		}
-		cx.SetTheme(th)
-	})
+	cx.SetTheme(referenceTheme())
 }
 
 func (w *workspace) primaryButton(label string, do func()) core.Node {
@@ -70,15 +54,13 @@ func (w *workspace) accentButton(label string, showText bool, icon func() *core.
 	}
 	return base.Button{
 		Label: label, OnPress: func(core.PressEvent) { do() },
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 6, Padding: core.Symmetric(8, 14), MinHeight: core.Pt(34)},
-		StyleFunc: func() core.Style {
-			return core.Style{
-				CornerRadius: w.radius.Get(),
-				Background:   appAccent,
-				Hover:        &core.Style{Background: appAccentHover},
-				Active:       &core.Style{Background: appAccentPressed},
-				FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: 1, OutlineColor: appAccent},
-			}
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			Gap: 6, Padding: core.Symmetric(8, 14), MinHeight: core.Pt(34),
+			CornerRadius: appCornerRadius, Background: appAccent,
+			Hover:        &core.Style{Background: appAccentHover},
+			Active:       &core.Style{Background: appAccentPressed},
+			FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: 1, OutlineColor: appAccent},
 		},
 		Children: children,
 	}
