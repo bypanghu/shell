@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"cyros.com/shell/internal/config"
@@ -35,6 +34,12 @@ type PasswordResolver func(config.Profile) ([]byte, error)
 // returns; do not modify it concurrently with the resolver.
 func ConfigPasswordResolver(passphrase []byte) PasswordResolver {
 	return func(p config.Profile) ([]byte, error) { return config.DecryptPassword(p, passphrase) }
+}
+
+// TestConnection runs the same checks without reporting progress.
+func TestConnection(ctx context.Context, p config.Profile, resolve PasswordResolver) error {
+	_, err := TestConnectionStages(ctx, p, resolve, nil)
+	return err
 }
 
 // OpenPassword opens a verified SSH shell with only password authentication.
@@ -109,72 +114,24 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 		return nil, errDial
 	}
 
-	const (
-		unchecked uint32 = iota
-		verified
-		unknown
-		wrongKey
-	)
-	// The SSH transport can run the host callback again during rekeying.
-	// Only the initial result is used for gating password retrieval.
-	var hostStatus atomic.Uint32
-	var lookupErr error
-	var sent bool
-	clientConfig := &ssh.ClientConfig{
-		User: p.User,
-		// Match OpenSSH's usual Ed25519-first order, excluding SHA-1 RSA.
-		HostKeyAlgorithms: []string{
-			ssh.CertAlgoED25519v01, ssh.CertAlgoECDSA256v01, ssh.CertAlgoECDSA384v01, ssh.CertAlgoECDSA521v01, ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01,
-			ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256,
-		},
-		HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
-			err := verify(host, remote, key)
-			if hostStatus.Load() == unchecked {
-				result := verified
-				if err != nil {
-					result = wrongKey
-					var keyErr *knownhosts.KeyError
-					if errors.As(err, &keyErr) && len(keyErr.Want) == 0 {
-						result = unknown
-					}
-				}
-				hostStatus.CompareAndSwap(unchecked, result)
-			}
-			return err
-		},
-		Auth: []ssh.AuthMethod{ssh.PasswordCallback(func() (string, error) {
-			if hostStatus.Load() != verified || sent || ctx.Err() != nil {
-				return "", errHandshake
-			}
-			sent = true
-			secret, err := resolve(p)
-			defer clear(secret)
-			if err != nil {
-				lookupErr = err
-				return "", errHandshake
-			}
-			if len(secret) == 0 || len(secret) > maxPasswordBytes {
-				return "", errHandshake
-			}
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			return string(secret), nil
-		})},
-	}
+	clientConfig, verified := verifiedSSHConfig(p.User, verify)
+	clientConfig.Auth = []ssh.AuthMethod{ssh.PasswordCallback(passwordAuth(ctx, p, resolve, verified))}
 	// No remote error text is returned: an SSH peer can put arbitrary bytes
 	// in its errors, including a password it just received.
 	wire, incoming, reqs, err := ssh.NewClientConn(netConn, address, clientConfig)
 	if err != nil {
+		var lookupErr *passwordLookupError
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case hostStatus.Load() == unknown:
+		case errors.Is(err, ErrUnknownHost):
 			return nil, ErrUnknownHost
-		case hostStatus.Load() == wrongKey:
+		case errors.Is(err, ErrHostKey):
 			return nil, ErrHostKey
-		case lookupErr != nil:
-			return nil, lookupErr
+		case errors.Is(err, errKnownHosts):
+			return nil, errKnownHosts
+		case errors.As(err, &lookupErr):
+			return nil, lookupErr.error
 		default:
 			return nil, errHandshake
 		}

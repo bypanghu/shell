@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"cyros.com/shell/internal/config"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type hostEditorTarget struct {
@@ -55,46 +57,121 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 	identity := core.NewSignal(cx, original.IdentityPath)
 	protocol := core.NewSignal(cx, config.ProtocolSSH)
 	method := core.NewSignal(cx, original.AuthMethod())
-	keychainPassword := newHostSecret(cx)
-	encrypted := newEncryptedPasswordDraft(cx)
+	password := core.NewSignal(cx, "")
+	tested := core.NewSignal(cx, false)
+	diagnostic := newHostTestDialog(cx)
+	testing := func() bool { return diagnostic.Get().running }
+	invalidateTest := func() {
+		diagnostic.close()
+		tested.Set(false)
+	}
+
 	forgetDraft := func() {
-		keychainPassword.reset()
-		encrypted.reset()
+		invalidateTest()
+		password.Set("")
 		report("")
 	}
 
-	endpoint := func() (config.Profile, error) {
+	buildProfile := func(requireLabel bool) (config.Profile, error) {
 		n, err := strconv.Atoi(strings.TrimSpace(port))
-		return config.Profile{Host: strings.TrimSpace(host), User: strings.TrimSpace(user), Port: n}, err
-	}
-	changeEndpoint := func(field *string, value string) {
-		before, _ := endpoint()
-		*field = value
-		after, _ := endpoint()
-		if !after.SameEndpoint(before) {
-			encrypted.reset()
-		}
-		encrypted.sameEndpoint.Set(after.SameEndpoint(original))
-	}
-
-	save := func() {
-		p, err := endpoint()
 		if err != nil {
-			report("端口必须是整数")
-			return
+			return config.Profile{}, errPortInt
 		}
-		p.Label, p.Color = strings.TrimSpace(label), color.GetUntracked()
-		p.Protocol, p.Auth = protocol.GetUntracked(), method.GetUntracked()
+		p := config.Profile{
+			Label:    strings.TrimSpace(label),
+			Host:     strings.TrimSpace(host),
+			User:     strings.TrimSpace(user),
+			Port:     n,
+			Color:    color.GetUntracked(),
+			Protocol: protocol.GetUntracked(),
+			Auth:     method.GetUntracked(),
+		}
+		if !requireLabel && p.Label == "" {
+			p.Label = "test"
+		}
 		if p.Auth == config.AuthKey {
 			p.IdentityPath = identity.GetUntracked()
 		}
+		return p, nil
+	}
+
+	runTest := func() {
+		if diagnostic.GetUntracked().open {
+			return
+		}
+		tested.Set(false)
+		report("")
+		p, err := buildProfile(false)
+		if err != nil {
+			diagnostic.invalid(err.Error())
+			return
+		}
+		pw := password.GetUntracked()
+		var resolve auth.PasswordResolver
+		switch p.Auth {
+		case config.AuthPassword:
+			if !auth.Available {
+				diagnostic.invalid(auth.ErrUnavailable.Error())
+				return
+			}
+			if len(pw) > 0 {
+				p.CredentialID = "0123456789abcdef0123456789abcdef"
+				resolve = func(config.Profile) ([]byte, error) { return []byte(pw), nil }
+			} else if original.AuthMethod() == config.AuthPassword && p.SameEndpoint(original) && original.CredentialID != "" {
+				p.CredentialID = original.CredentialID
+				resolve = auth.ReadPassword
+			} else {
+				diagnostic.invalid("请为此主机、端口和用户名输入 SSH 密码")
+				return
+			}
+		case config.AuthConfigPassword:
+			if len(pw) > 0 {
+				p.EncryptedPassword, err = sealEncryptedPassword(p, original, pw, w.unlockKey)
+				if err != nil {
+					diagnostic.invalid(err.Error())
+					return
+				}
+				resolve = func(config.Profile) ([]byte, error) { return []byte(pw), nil }
+			} else if original.AuthMethod() == config.AuthConfigPassword && p.SameEndpoint(original) && original.EncryptedPassword != nil {
+				p.EncryptedPassword = original.EncryptedPassword
+				resolve = auth.ConfigPasswordResolver(bytes.Clone(w.unlockKey))
+			} else if original.AuthMethod() == config.AuthConfigPassword && original.EncryptedPassword != nil && !p.SameEndpoint(original) {
+				diagnostic.invalid(encryptedEndpointChanged)
+				return
+			} else {
+				diagnostic.invalid(encryptedPasswordRequired)
+				return
+			}
+		}
+		if err := p.Validate(); err != nil {
+			diagnostic.invalid(err.Error())
+			return
+		}
+
+		diagnostic.start(p, resolve, func() { tested.Set(true) })
+	}
+
+	save := func() {
+		if diagnostic.GetUntracked().open {
+			return
+		}
+		if !tested.GetUntracked() {
+			report("请先测试连接")
+			return
+		}
+		p, err := buildProfile(true)
+		if err != nil {
+			report(err.Error())
+			return
+		}
+		pw := password.GetUntracked()
 		var newPassword bool
 		if p.Auth == config.AuthPassword {
 			if !auth.Available {
 				report(auth.ErrUnavailable.Error())
 				return
 			}
-			if len(keychainPassword.value) > 0 {
+			if len(pw) > 0 {
 				newPassword = true
 				p.CredentialID = auth.NewCredentialID()
 			} else if original.AuthMethod() == config.AuthPassword && p.SameEndpoint(original) {
@@ -110,7 +187,7 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 			return
 		}
 		if p.Auth == config.AuthConfigPassword {
-			p.EncryptedPassword, err = encrypted.seal(p, original)
+			p.EncryptedPassword, err = sealEncryptedPassword(p, original, pw, w.unlockKey)
 			if err != nil {
 				report(err.Error())
 				return
@@ -128,7 +205,7 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 			return
 		}
 		if newPassword {
-			if err := auth.StorePassword(p, keychainPassword.value); err != nil {
+			if err := auth.StorePassword(p, []byte(pw)); err != nil {
 				report(err.Error())
 				return
 			}
@@ -160,6 +237,10 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 	}
 	inputKey := func(key string) {
 		if strings.EqualFold(key, "escape") {
+			if diagnostic.GetUntracked().open {
+				diagnostic.close()
+				return
+			}
 			cancel()
 		}
 	}
@@ -168,45 +249,53 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{text(name, 13),
 			hostInputStyle(cx, core.Input{Label: name, TestID: name, DefaultValue: *value, AutoFocus: autofocus,
 				OnChange: func(v string) {
-					if value == &label {
-						*value = v
-					} else {
-						changeEndpoint(value, v)
+					*value = v
+					if value != &label {
+						invalidateTest()
 					}
 				}, OnKeyPress: inputKey}),
 		}}
+	}
+	passwordPlaceholder := "输入 SSH 密码"
+	if i >= 0 && (original.AuthMethod() == config.AuthPassword || original.AuthMethod() == config.AuthConfigPassword) {
+		passwordPlaceholder = "留空保留现有密码"
 	}
 	fields := core.View{Style: core.Style{Padding: core.Edges{Top: 2, Right: 24, Bottom: 4, Left: 24}, Gap: 12}, Children: []core.Node{
 		hostField("连接名称", &label, true),
 		hostRow(core.View{Style: fill, Children: []core.Node{hostField("主机或 IP 地址", &host, false)}}, core.View{Style: core.Style{Width: core.Pt(88)}, Children: []core.Node{hostField("端口", &port, false)}}),
 		hostField("用户名（可留空）", &user, false),
-		hostRow(hostSelect(cx, "协议", protocol, []base.SelectItem{{Value: config.ProtocolSSH, Title: "SSH"}}, nil), colorField(cx, "标签颜色", color)),
+		hostRow(hostSelect(cx, "协议", protocol, []base.SelectItem{{Value: config.ProtocolSSH, Title: "SSH"}}, invalidateTest), colorField(cx, "标签颜色", color)),
 		hostSelect(cx, "认证方式", method, []base.SelectItem{
 			{Value: config.AuthInteractive, Title: authLabel(config.AuthInteractive)},
 			{Value: config.AuthKey, Title: authLabel(config.AuthKey)},
 			{Value: config.AuthPassword, Title: authLabel(config.AuthPassword), Disabled: !auth.Available},
-			{Value: config.AuthConfigPassword, Title: authLabel(config.AuthConfigPassword), Disabled: !auth.SecurePromptAvailable()},
+			{Value: config.AuthConfigPassword, Title: authLabel(config.AuthConfigPassword)},
 		}, forgetDraft),
 		core.Dynamic(func(*core.Scope) core.Node {
 			switch method.Get() {
 			case config.AuthKey:
-				return identityField(cx, identity, report, inputKey)
+				return identityField(cx, identity, func(v string) {
+					identity.Set(v)
+					invalidateTest()
+				}, report, inputKey)
 			case config.AuthPassword:
-				description := "需要用户名。密码只保存到 macOS 钥匙串；请先在交互式 SSH 中确认服务器指纹。"
-				if !auth.Available {
-					description = "此设备无法使用 macOS 钥匙串，请选择其他认证方式。"
-				} else if original.CredentialID != "" {
-					description = "留空保留现有密码；更改主机、端口或用户名后须重新输入。"
-				}
 				return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
 					text("SSH 密码", 13),
-					keychainPassword.control("输入 SSH 密码…", auth.PromptPassword, report),
-					hint(description),
+					hostPasswordInput(cx, "SSH 密码", passwordPlaceholder, password.Get, func(v string) {
+						password.Set(v)
+						invalidateTest()
+					}, inputKey),
 				}}
 			case config.AuthConfigPassword:
-				return encrypted.fields(original, report)
+				return core.View{TestID: "encrypted-password-fields", Style: core.Style{Gap: 8}, Children: []core.Node{
+					text("SSH 密码", 13),
+					hostPasswordInput(cx, "SSH 密码", passwordPlaceholder, password.Get, func(v string) {
+						password.Set(v)
+						invalidateTest()
+					}, inputKey),
+				}}
 			default:
-				return hint("使用系统 OpenSSH；密码、密钥口令和二次验证在终端中输入。")
+				return core.View{}
 			}
 		}),
 	}}
@@ -222,13 +311,79 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 			}},
 			core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
 				core.Show{When: func() bool { return i >= 0 }, Then: func(sc *core.Scope) core.Node { return w.deleteHostButton(sc, original, report, done) }},
-				spacer(), button("取消", cancel), w.primaryButton("保存主机", save),
+				spacer(),
+				button("取消", cancel),
+				testHostButton(cx, testing, runTest),
+				saveHostButton(cx, func() bool { return !tested.Get() || testing() }, save),
 			}},
 		}},
+		diagnostic.node(),
 	}}
 }
 
-func identityField(cx *core.Scope, identity *core.Signal[string], report, inputKey func(string)) core.Node {
+var errPortInt = portIntError{}
+
+type portIntError struct{}
+
+func (portIntError) Error() string { return "端口必须是整数" }
+
+func testHostButton(cx *core.Scope, testing func() bool, press func()) core.Node {
+	label := func() string {
+		if testing() {
+			return "测试中…"
+		}
+		return "测试"
+	}
+	return base.Button{
+		TestID:    "test-host",
+		LabelFunc: label,
+		Disabled:  testing,
+		OnPress:   func(core.PressEvent) { press() },
+		Style: core.Style{
+			Padding: core.Symmetric(7, 14), MinHeight: core.Pt(34), JustifyContent: core.JustifyCenter,
+		},
+		StyleFunc: roundedPaint(cx, func(p palette) core.Style {
+			return core.Style{
+				Background:   p.control,
+				Hover:        &core.Style{Background: p.selected},
+				Active:       &core.Style{Background: activeFill(cx)},
+				FocusVisible: ui.FocusRing(cx, -1),
+				Disabled:     &core.Style{Opacity: core.Alpha(0.5)},
+			}
+		}),
+		Children: []core.Node{
+			core.Text{
+				ContentFunc: label,
+				Style:       core.Style{FontSize: 14},
+				StyleFunc:   paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} }),
+			},
+		},
+	}
+}
+
+func saveHostButton(cx *core.Scope, disabled func() bool, press func()) core.Node {
+	const label = "保存主机"
+	return base.Button{
+		TestID:   "save-host",
+		Label:    label,
+		Disabled: disabled,
+		OnPress:  func(core.PressEvent) { press() },
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			Gap: 6, Padding: core.Symmetric(8, 14), MinHeight: core.Pt(34),
+			CornerRadius: appCornerRadius, Background: appAccent,
+			Hover:        &core.Style{Background: appAccentHover},
+			Active:       &core.Style{Background: appAccentPressed},
+			FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: 1, OutlineColor: appAccent},
+			Disabled:     &core.Style{Opacity: core.Alpha(0.45)},
+		},
+		Children: []core.Node{
+			core.Text{Content: label, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, Color: appAccentInk}},
+		},
+	}
+}
+
+func identityField(cx *core.Scope, identity *core.Signal[string], onChange func(string), report, inputKey func(string)) core.Node {
 	pick := func() {
 		var start string
 		if home, err := os.UserHomeDir(); err == nil {
@@ -246,13 +401,12 @@ func identityField(cx *core.Scope, identity *core.Signal[string], report, inputK
 				report("无法读取私钥文件的本地路径")
 				return
 			}
-			identity.Set(files[0].Path)
+			onChange(files[0].Path)
 			report("")
 		})
 	}
 	return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
-		text("私钥路径", 13), hostRow(hostInput(cx, "私钥路径", identity.Get, identity.Set, inputKey), button("选取文件…", pick)),
-		hint("请选择本机私钥，或输入绝对路径。密钥口令只在终端中输入。"),
+		text("私钥路径", 13), hostRow(hostInput(cx, "私钥路径", identity.Get, onChange, inputKey), button("选取文件…", pick)),
 	}}
 }
 

@@ -27,12 +27,11 @@ func (w *workspace) terminalNode(s *session) core.Node {
 			view.RightClickAction = terminal.RightClickPaste
 		}
 		var gutter core.Node
-		var screen core.Node = view
+		var offset *core.Signal[core.Points]
 		if prefs.LineNumbers {
 			rows := core.NewSignal(cx, 0)
 			view.OnSizeChange = func(_, n int) { rows.Set(n) }
-			offset := core.NewSignal(cx, core.Points(0))
-			screen = terminalWithScrollOffset(view, offset)
+			offset = core.NewSignal(cx, core.Points(0))
 			gutter = terminalGutter(cx, view, rows.Get, offset.Get)
 		}
 
@@ -44,7 +43,7 @@ func (w *workspace) terminalNode(s *session) core.Node {
 		return core.View{
 			Style:     core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Overflow: core.Hidden},
 			StyleFunc: paint(cx, framed),
-			Children:  []core.Node{terminalViewport(cx, gutter, screen)},
+			Children:  []core.Node{terminalViewport(cx, gutter, terminalScreen(view, offset))},
 		}
 	})
 }

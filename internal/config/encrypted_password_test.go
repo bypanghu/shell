@@ -108,3 +108,18 @@ func TestEncryptedPasswordBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestDeriveAppUnlockKey(t *testing.T) {
+	k1 := DeriveAppUnlockKey("/tmp/a/settings.json")
+	k2 := DeriveAppUnlockKey("/tmp/a/settings.json")
+	k3 := DeriveAppUnlockKey("/tmp/b/settings.json")
+	if len(k1) != 32 {
+		t.Fatalf("expected 32-byte key, got %d", len(k1))
+	}
+	if !bytes.Equal(k1, k2) {
+		t.Fatal("unlock key must be deterministic for the same config path")
+	}
+	if bytes.Equal(k1, k3) {
+		t.Fatal("unlock key should differ across config paths")
+	}
+}

@@ -22,14 +22,14 @@ func (w *workspace) openSettings() {
 // Keep only editable preferences in the draft. Saving a settings window must
 // not replace host edits made in the main window while it was open.
 type preferences struct {
-	appearance, font, size                                  string
+	appearance, font, size, localShell                      string
 	copyOnSelect, rightClickPaste, lineNumbers, cursorBlink bool
 	cursorStyle                                             string
 }
 
 func (w *workspace) prefs() preferences {
 	s := w.settings
-	return preferences{appearance: s.Appearance, font: s.Font, size: strconv.Itoa(s.Size),
+	return preferences{appearance: s.Appearance, font: s.Font, size: strconv.Itoa(s.Size), localShell: s.LocalShell,
 		copyOnSelect: s.CopyOnSelect, rightClickPaste: s.RightClickPaste, lineNumbers: s.LineNumbers,
 		cursorBlink: s.CursorBlink, cursorStyle: s.CursorStyle}
 }
@@ -63,6 +63,7 @@ func (w *workspace) settingsView(cx *core.Scope) core.Node {
 		viewChanged := s.Font != v.font || s.Size != n || s.CopyOnSelect != v.copyOnSelect ||
 			s.RightClickPaste != v.rightClickPaste || s.LineNumbers != v.lineNumbers
 		s.Appearance, s.Font, s.Size = v.appearance, v.font, n
+		s.LocalShell = v.localShell
 		s.CopyOnSelect, s.RightClickPaste, s.LineNumbers = v.copyOnSelect, v.rightClickPaste, v.lineNumbers
 		s.CursorBlink, s.CursorStyle = v.cursorBlink, v.cursorStyle
 		if !w.persist(s) {

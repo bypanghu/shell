@@ -8,11 +8,13 @@ import (
 	"slices"
 
 	"cyros.com/shell/internal/config"
+	"cyros.com/shell/internal/localshell"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 type session struct {
+	source sessionSource
 	id     int
 	name   string
 	term   *terminal.Terminal
@@ -21,6 +23,7 @@ type session struct {
 type workspace struct {
 	cx         *core.Scope
 	path       string
+	unlockKey  []byte
 	settings   config.Settings
 	appearance *core.Signal[string]
 	loadErr    error
@@ -34,7 +37,8 @@ type workspace struct {
 
 func Root(cx *core.Scope) core.Node {
 	dir, err := os.UserConfigDir()
-	w := &workspace{cx: cx, path: filepath.Join(dir, "dev.cyros.shell", "settings.json"), settings: config.Defaults(), loadErr: err, revision: core.NewSignal(cx, 0), notice: core.NewSignal(cx, "")}
+	path := filepath.Join(dir, "dev.cyros.shell", "settings.json")
+	w := &workspace{cx: cx, path: path, unlockKey: config.DeriveAppUnlockKey(path), settings: config.Defaults(), loadErr: err, revision: core.NewSignal(cx, 0), notice: core.NewSignal(cx, "")}
 	if err == nil {
 		w.settings, w.loadErr = config.Load(w.path)
 	}
@@ -57,6 +61,8 @@ func Root(cx *core.Scope) core.Node {
 		w.notice.Set("无法读取配置，已暂停保存：" + w.loadErr.Error())
 	}
 	cx.Cleanup(func() {
+		clear(w.unlockKey)
+		w.unlockKey = nil
 		for _, s := range w.sessions.GetUntracked() {
 			s.term.Close()
 		}
@@ -82,10 +88,19 @@ func (w *workspace) saveSettings(s config.Settings) error {
 	w.settings = s
 	return nil
 }
-func (w *workspace) openLocal() { w.open("Local Shell", terminal.Options{}) }
+func (w *workspace) openLocal() { w.openLocalShell(w.settings.LocalShell) }
 
-func (w *workspace) open(name string, opts terminal.Options) {
-	s := &session{name: name, status: core.NewSignal(w.cx, "")}
+func (w *workspace) openLocalShell(path string) {
+	opts, err := localshell.Options(path)
+	if err != nil {
+		w.notice.Set(err.Error() + "。请到「设置 → 终端行为」重新选择本地 Shell。")
+		return
+	}
+	w.open("Local Shell", opts, sessionSource{shell: path})
+}
+
+func (w *workspace) open(name string, opts terminal.Options, source sessionSource) {
+	s := &session{name: name, source: source, status: core.NewSignal(w.cx, "")}
 	opts = configureTerminalCursor(opts, w.settings)
 	opts.OnExit = func(code int) { w.cx.Post(func() { s.status.Set(fmt.Sprintf("已退出 · %d", code)) }) }
 	t, err := terminal.New(opts)
@@ -109,28 +124,6 @@ func (w *workspace) selectSession(s *session) {
 		w.active = s
 		w.show("")
 	}
-}
-
-func (w *workspace) closeSession(s *session) {
-	sessions := w.sessions.GetUntracked()
-	i := slices.Index(sessions, s)
-	if i < 0 {
-		return
-	}
-	sessions = slices.Delete(slices.Clone(sessions), i, i+1)
-	w.cx.Batch(func() {
-		w.sessions.Set(sessions)
-		if w.active == s {
-			w.active = nil
-			if len(sessions) > 0 {
-				w.active = sessions[min(i, len(sessions)-1)]
-			}
-			if w.page == "" {
-				w.show("")
-			}
-		}
-	})
-	w.cx.Post(func() { s.term.Close() })
 }
 
 func (w *workspace) console() core.Node {

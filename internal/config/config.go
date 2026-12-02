@@ -66,6 +66,7 @@ func validAppearance(value string) bool {
 }
 
 type Settings struct {
+	LocalShell      string    `json:"local_shell,omitempty"` // empty follows the user's login shell
 	Appearance      string    `json:"appearance"`
 	CopyOnSelect    bool      `json:"copy_on_select"`
 	RightClickPaste bool      `json:"right_click_paste"`

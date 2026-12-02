@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -60,14 +61,14 @@ func (w *workspace) connectProfile(cx *core.Scope, state *profileConnect, index 
 			case errors.Is(err, context.DeadlineExceeded):
 				w.notice.Set("连接 SSH 服务器超时")
 			case errors.Is(err, config.ErrPasswordUnlock):
-				w.notice.Set("无法解锁 SSH 密码。请重新连接并核对口令，或编辑主机并重新输入 SSH 密码来设置新口令。")
+				w.notice.Set("无法解锁 SSH 密码，请编辑主机并重新输入 SSH 密码。")
 			default:
 				w.notice.Set(err.Error())
 			}
 			return
 		}
 		if conn != nil {
-			w.open(p.Label, terminal.Options{Conn: conn})
+			w.open(p.Label, terminal.Options{Conn: conn}, sshSource(p, false))
 		}
 	}
 	dial := func(resolve auth.PasswordResolver) {
@@ -92,21 +93,6 @@ func (w *workspace) connectProfile(cx *core.Scope, state *profileConnect, index 
 		dial(auth.ReadPassword)
 		return
 	}
-	state.unlocking.Set(true)
-	prompt := func(done func([]byte, error)) error {
-		return auth.PromptPassphrase(profileAddress(p), done)
-	}
-	err := postSecret(cx, prompt, func(secret []byte, err error) {
-		if ctx.Err() != nil || err != nil || len(secret) == 0 {
-			clear(secret)
-			finish(nil, err)
-			return
-		}
-		state.unlocking.Set(false)
-		passphrase = secret
-		dial(auth.ConfigPasswordResolver(passphrase))
-	})
-	if err != nil {
-		finish(nil, err)
-	}
+	passphrase = bytes.Clone(w.unlockKey)
+	dial(auth.ConfigPasswordResolver(passphrase))
 }

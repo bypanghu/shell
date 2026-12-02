@@ -4,10 +4,12 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"net"
+	"os"
 	"strconv"
 
 	"golang.org/x/crypto/argon2"
@@ -102,6 +104,13 @@ func passwordAEAD(passphrase, salt []byte) (cipher.AEAD, error) {
 		return nil, err
 	}
 	return cipher.NewGCM(block)
+}
+
+// DeriveAppUnlockKey derives a deterministic 32-byte unlock key for the local
+// settings file during app initialization so users do not manage a passphrase.
+func DeriveAppUnlockKey(configPath string) []byte {
+	sum := sha256.Sum256([]byte("cyros.shell/app-unlock-key/v1\x00" + configPath + "\x00" + strconv.Itoa(os.Getuid())))
+	return sum[:]
 }
 
 // EncryptPassword seals password to p's SSH destination using passphrase.

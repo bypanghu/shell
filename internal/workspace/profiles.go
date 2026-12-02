@@ -19,7 +19,7 @@ type profileEntry struct {
 }
 
 func (w *workspace) profiles(cx *core.Scope) core.Node {
-	state := profileConnect{pending: core.NewSignal(cx, -1), unknown: core.NewSignal(cx, -1), unlocking: core.NewSignal(cx, false)}
+	state := newProfileConnect(cx)
 	entries := func() []profileEntry {
 		items := make([]profileEntry, len(w.settings.Profiles))
 		for i, p := range w.settings.Profiles {
@@ -81,11 +81,6 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 								Style:     core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold},
 								StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} }),
 							},
-							core.Text{
-								Content:   "添加常用 SSH 服务器，可使用交互式认证、私钥、钥匙串密码或加密配置文件。",
-								Style:     core.Style{FontSize: 13, TextAlign: core.TextAlignCenter},
-								StyleFunc: paint(cx, mutedStyle),
-							},
 							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Margin: core.Edges{Top: 4}}, Children: []core.Node{
 								w.primaryButton("添加第一台主机", func() { openEditor(-1, add) }),
 								hostToolbarButton(cx, "从 JSON 导入", lucide.Download, func() { w.importProfiles(cx, func() { cards.Set(entries()) }) }),
@@ -97,7 +92,7 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 					Display: core.DisplayGrid, GridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", Gap: 16,
 				}, Children: []core.Node{core.Each(cards.Get, func(item profileEntry) int { return item.index },
 					func(card *core.Scope, item func() profileEntry, _ func() int) core.Node {
-						return w.profileCard(cx, card, &state, item, openEditor)
+						return w.profileCard(cx, card, state, item, openEditor)
 					})}},
 			},
 		}}},
@@ -258,12 +253,7 @@ func (w *workspace) profileCard(list, cx *core.Scope, state *profileConnect, ite
 			},
 		},
 		core.Show{When: isPending, Then: func(cx *core.Scope) core.Node {
-			return core.Text{Role: core.RoleStatus, ContentFunc: func() string {
-				if state.unlocking.Get() {
-					return "请在系统窗口输入解锁口令。"
-				}
-				return "正在连接…"
-			}, Style: core.Style{FontSize: 12.5}, StyleFunc: paint(cx, mutedStyle)}
+			return core.Text{Role: core.RoleStatus, Content: "正在连接…", Style: core.Style{FontSize: 12.5}, StyleFunc: paint(cx, mutedStyle)}
 		}},
 		core.Show{When: func() bool { return state.unknown.Get() == i }, Then: func(cx *core.Scope) core.Node {
 			label := func() string { return "使用交互式 SSH 验证指纹" }
@@ -344,10 +334,11 @@ func (w *workspace) openProfileCommand(p config.Profile) {
 		w.notice.Set(err.Error())
 		return
 	}
-	w.open(p.Label, terminal.Options{Command: cmd})
+	w.open(p.Label, terminal.Options{Command: cmd}, sshSource(p, false))
 }
 
 func (w *workspace) verifyProfile(p config.Profile) {
+	source := sshSource(p, true)
 	p.Auth, p.CredentialID, p.EncryptedPassword = config.AuthInteractive, "", nil
 	cmd, err := p.Command()
 	if err != nil {
@@ -357,7 +348,7 @@ func (w *workspace) verifyProfile(p config.Profile) {
 	// Use the actual configured endpoint, not a HostName/ProxyCommand alias.
 	// Never change host trust unless the user explicitly confirms the prompt.
 	cmd = append([]string{cmd[0], "-F", "/dev/null", "-o", "StrictHostKeyChecking=ask"}, cmd[1:]...)
-	w.open(p.Label, terminal.Options{Command: cmd})
+	w.open(p.Label, terminal.Options{Command: cmd}, source)
 }
 
 func (w *workspace) importProfiles(cx *core.Scope, refreshed func()) {

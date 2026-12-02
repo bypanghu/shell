@@ -18,6 +18,7 @@ const (
 
 func (w *workspace) sessionStrip(cx *core.Scope) core.Node {
 	width := core.NewSignal(cx, core.Points(0))
+	menuTarget := core.NewSignal(cx, (*session)(nil))
 	listWidth := func() core.Points {
 		n := len(w.sessions.Get())
 		return core.Points(n)*sessionTabWidth + core.Points(max(0, n-1))*sessionTabGap
@@ -34,7 +35,7 @@ func (w *workspace) sessionStrip(cx *core.Scope) core.Node {
 					StyleFunc: func() core.Style { return core.Style{Width: core.Pt(listWidth())} },
 					Children: []core.Node{core.Each(w.sessions.Get, func(s *session) int { return s.id },
 						func(cx *core.Scope, item func() *session, _ func() int) core.Node {
-							return w.sessionTab(cx, item(), width.Get)
+							return w.sessionTab(cx, item(), width.Get, menuTarget)
 						})},
 				}},
 			},
@@ -63,7 +64,7 @@ func (s *session) tabLabel() string {
 	return label
 }
 
-func (w *workspace) sessionTab(cx *core.Scope, s *session, width func() core.Points) core.Node {
+func (w *workspace) sessionTab(cx *core.Scope, s *session, width func() core.Points, menuTarget *core.Signal[*session]) core.Node {
 	selected := func() bool { w.revision.Get(); return w.active == s && w.page == "" }
 	var frame core.Ref
 	cx.Effect(func() {
@@ -82,7 +83,7 @@ func (w *workspace) sessionTab(cx *core.Scope, s *session, width func() core.Poi
 	color := func() core.Color {
 		return paint(cx, func(p palette) core.Style { return core.Style{Color: fg(p)} })().Color
 	}
-	return core.View{Ref: &frame, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
+	face := core.View{Ref: &frame, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
 		Width: core.Pt(sessionTabWidth), Height: core.Pt(sessionTabHeight), FlexShrink: 0},
 		StyleFunc: paint(cx, func(p palette) core.Style {
 			if selected() {
@@ -106,18 +107,18 @@ func (w *workspace) sessionTab(cx *core.Scope, s *session, width func() core.Poi
 						StyleFunc: func() core.Style { return core.Style{Color: color()} }},
 				},
 			},
-			base.Button{TestID: fmt.Sprintf("session-close-%d", s.id), Label: closeLabel, Tooltip: chromeTip(cx, closeLabel, nil),
-				OnPress: func(core.PressEvent) { w.closeSession(s) },
-				Style: core.Style{Width: core.Pt(25), Height: core.Pt(26), Margin: core.Edges{Right: 2},
-					FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-				StyleFunc: roundedPaint(cx, func(p palette) core.Style {
-					if selected() {
+			core.Show{When: selected, Then: func(*core.Scope) core.Node {
+				return base.Button{TestID: fmt.Sprintf("session-close-%d", s.id), Label: closeLabel, Tooltip: chromeTip(cx, closeLabel, nil),
+					OnPress: func(core.PressEvent) { w.closeSession(s) },
+					Style: core.Style{Width: core.Pt(25), Height: core.Pt(26), Margin: core.Edges{Right: 2},
+						FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+					StyleFunc: roundedPaint(cx, func(p palette) core.Style {
 						return core.Style{Hover: &core.Style{Background: appAccentHover}, Active: &core.Style{Background: appAccentPressed}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: -2, OutlineColor: appAccentInk}}
-					}
-					return core.Style{Hover: &core.Style{Background: p.selected}, Active: &core.Style{Background: activeFill(cx)}, FocusVisible: ui.FocusRing(cx, -1)}
-				}),
-				Children: []core.Node{ui.Icon(lucide.X, 13, color)},
-			},
+					}),
+					Children: []core.Node{ui.Icon(lucide.X, 13, color)},
+				}
+			}},
 		},
 	}
+	return w.tabContextMenu(cx, s, face, menuTarget)
 }

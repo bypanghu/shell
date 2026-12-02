@@ -247,3 +247,43 @@ func serveTestSSH(n net.Conn, cfg *ssh.ServerConfig) {
 		}
 	}
 }
+
+func TestTestConnection(t *testing.T) {
+	p, host, _ := startTestSSH(t)
+	p.Label, p.Color = "test-conn", "#123456"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Interactive mode checks TCP + SSH banner.
+	interactive := p
+	interactive.Auth = config.AuthInteractive
+	if err := TestConnection(ctx, interactive, nil); err != nil {
+		t.Fatalf("interactive test connection failed: %v", err)
+	}
+
+	// Config password mode verifies known_hosts + password auth.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	address := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	if err := os.WriteFile(filepath.Join(dir, "known_hosts"), []byte(knownhosts.Line([]string{address}, host)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	phrase := config.DeriveAppUnlockKey(filepath.Join(home, "settings.json"))
+	enc := p
+	enc.Auth = config.AuthConfigPassword
+	var err error
+	enc.EncryptedPassword, err = config.EncryptPassword(enc, []byte("test credential only"), phrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := TestConnection(ctx, enc, ConfigPasswordResolver(phrase)); err != nil {
+		t.Fatalf("encrypted password test connection failed: %v", err)
+	}
+	if err := TestConnection(ctx, enc, ConfigPasswordResolver([]byte("wrong-key"))); !errors.Is(err, config.ErrPasswordUnlock) {
+		t.Fatalf("expected unlock failure, got %v", err)
+	}
+}
