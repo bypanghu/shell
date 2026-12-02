@@ -16,7 +16,7 @@ open dist/shell-0.1.1-macos_arm64/shell.app
 
 ## 发布与检查更新
 
-推送分支或提交 Pull Request 时，GitHub Actions 会运行测试并构建 macOS Apple Silicon 应用。只有推送到 `main` 且构建成功时，才会把包含 `.app` 的 ZIP 和对应的 SHA-256 校验文件发布到 [GitHub Releases](https://github.com/bypanghu/shell/releases)。版本标签形如 `v0.1.42`，末位是工作流运行编号，不必手动打 tag。应用内版本与 Release 使用同一个版本号。默认构建使用 macOS ad hoc 签名，未做 Apple 公证；首次打开时 Gatekeeper 可能会提示。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需配置个人令牌；仓库或组织策略需允许发布任务使用 `contents: write` 权限。
+推送分支或提交 Pull Request 时，GitHub Actions 会运行测试并构建 macOS Apple Silicon 应用。只有推送到 `main` 且构建成功时，才会把可直接打开的 `.dmg` 安装包和对应的 `.dmg.sha256` 校验文件分别发布到 [GitHub Releases](https://github.com/bypanghu/shell/releases)。版本标签形如 `v0.1.42`，末位是工作流运行编号，不必手动打 tag。应用内版本与 Release 使用同一个版本号。默认构建使用 macOS ad hoc 签名，未做 Apple 公证；首次打开时 Gatekeeper 可能会提示。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需配置个人令牌；仓库或组织策略需允许发布任务使用 `contents: write` 权限。
 
 在「设置 → 通用 → 软件更新」点击「检查更新」，即可查询最新的公开正式版。发现新版后点击「打开发布页」手动下载安装。检查只在点击时联网，不发送终端内容、SSH 配置或凭据，也不会自动替换正在运行的应用。
 

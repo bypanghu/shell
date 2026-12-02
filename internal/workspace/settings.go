@@ -134,7 +134,7 @@ func preferenceSections(cx *core.Scope, section *core.Signal[string]) core.Node 
 		}
 	}
 	return base.Tabs{Label: "设置分类", TestID: "settings-sections",
-		Style: core.Style{Direction: core.Row, AlignSelf: core.AlignStart, Padding: core.All(4), Gap: 4},
+		Style:          core.Style{Direction: core.Row, AlignSelf: core.AlignStart, Padding: core.All(4), Gap: 4},
 		IndicatorClass: "bg-seg-thumb",
 		IndicatorStyle: core.Style{Top: core.Pt(4), Bottom: core.Pt(4), CornerRadius: appCornerRadius},
 		StyleFunc: roundedPaint(cx, func(p palette) core.Style {
