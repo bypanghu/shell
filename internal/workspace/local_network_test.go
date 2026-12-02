@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -30,9 +29,9 @@ func TestLocalNetworkPermissionGate(t *testing.T) {
 		var w workspace
 		app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 			cx = scope
-			state.pending = core.NewSignal(cx, -1)
-			w.notice = core.NewSignal(cx, "")
-			return core.View{}
+			state = *newProfileConnect(cx)
+			w.messages = newMessageCenter(cx)
+			return core.View{Children: []core.Node{w.messages.node()}}
 		})
 		app.PermissionAnswers[core.PermissionLocalNetwork] = tc.answer
 		calls := 0
@@ -41,11 +40,13 @@ func TestLocalNetworkPermissionGate(t *testing.T) {
 		if (calls == 1) != tc.connect || state.pending.GetUntracked() != -1 {
 			t.Fatalf("%s/%v: calls=%d pending=%d", tc.host, tc.answer, calls, state.pending.GetUntracked())
 		}
-		if !tc.connect && w.notice.GetUntracked() == "" {
-			t.Fatal("missing permission notice")
-		}
-		if !tc.connect && tc.answer == core.PermissionDenied && !strings.Contains(w.notice.GetUntracked(), "系统设置") {
-			t.Fatal("missing recovery instructions")
+		if !tc.connect {
+			app.Find("id:" + connectMessage)
+			if tc.answer == core.PermissionDenied {
+				app.Find("text:本地网络访问已关闭。请在 macOS「系统设置 → 隐私与安全性 → 本地网络」中允许本应用，然后重试。")
+			}
+		} else if app.Exists("id:" + connectMessage) {
+			t.Fatal("permission warning shown for allowed connection")
 		}
 	}
 }

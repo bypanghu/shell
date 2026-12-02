@@ -17,9 +17,9 @@ func TestTabCopiesOriginalHost(t *testing.T) {
 	s := &session{name: p.Label, source: sshSource(p, false)}
 	p.Host = "other.invalid" // A saved profile may change while the tab is running.
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		w := &workspace{cx: cx, settings: config.Settings{Profiles: []config.Profile{p}}, notice: core.NewSignal(cx, "")}
+		w := &workspace{cx: cx, settings: config.Settings{Profiles: []config.Profile{p}}, messages: newMessageCenter(cx)}
 		w.sessions = core.NewSignalFunc(cx, []*session{s}, slices.Equal[[]*session])
-		return core.Group{w.tabContextMenu(cx, s, core.Text{Content: "demo"}, core.NewSignal(cx, (*session)(nil))), core.Text{ContentFunc: w.notice.Get}}
+		return core.Group{w.tabContextMenu(cx, s, core.Text{Content: "demo"}, core.NewSignal(cx, (*session)(nil))), w.messages.node()}
 	})
 	app.RightClick("text:demo")
 	app.Press("role:menuitem 复制 IP")

@@ -10,20 +10,13 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-var (
-	appAccent        = parseColor(darkColors.Gold)
-	appAccentHover   = parseColor(darkColors.GoldHover)
-	appAccentPressed = parseColor(darkColors.GoldPressed)
-	appAccentInk     = parseColor(darkColors.ActiveInk)
-)
-
 func parseColor(hex string) core.Color {
 	n, _ := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 24)
 	return core.RGB(uint32(n))
 }
 
 func colorField(cx *core.Scope, label string, value *core.Signal[string]) core.Node {
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{text(label, 14), ui.ColorWell{Label: label, TestID: "color-" + label, Picker: ui.ColorPicker{NoAlpha: true, TestID: "picker-" + label}, Value: func() core.Color { return parseColor(value.Get()) }, OnChange: func(c core.Color) { value.Set(fmt.Sprintf("#%06X", uint32(c)>>8)) }}}}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{text(label), ui.ColorWell{Label: label, TestID: "color-" + label, Picker: ui.ColorPicker{NoAlpha: true, TestID: "picker-" + label}, Value: func() core.Color { return parseColor(value.Get()) }, OnChange: func(c core.Color) { value.Set(fmt.Sprintf("#%06X", uint32(c)>>8)) }}}}
 }
 
 func tint(c, to core.Color, amount uint32) core.Color {
@@ -35,33 +28,30 @@ func tint(c, to core.Color, amount uint32) core.Color {
 	return core.Color(result | 255)
 }
 
-// A settings window has its own theme scope; native appearance is app-wide.
+// bindAccent themes cx's subtree for the saved accent. Set on the root, the
+// theme reaches every page, and setting it again after a save repaints the
+// native controls and the custom-painted views that read it.
 func (w *workspace) bindAccent(cx *core.Scope) {
-	cx.SetTheme(referenceTheme())
+	cx.SetTheme(referenceTheme(w.settings.Accent))
 }
 
 func (w *workspace) primaryButton(label string, do func()) core.Node {
-	return w.accentButton(label, true, nil, do)
+	// Resolve colors against the window hosting the button, including Preferences.
+	return core.Func(func(cx *core.Scope) core.Node {
+		return base.Button{
+			Label: label, OnPress: func(core.PressEvent) { do() },
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+				Padding: core.Symmetric(8, 14), MinHeight: core.Pt(34)},
+			StyleFunc: primaryControlStyle(cx),
+			Children: []core.Node{core.Text{Content: label, Style: core.Style{FontWeight: core.FontWeightSemibold},
+				StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.accentInk} })}},
+		}
+	})
 }
 
-func (w *workspace) accentButton(label string, showText bool, icon func() *core.SVG, do func()) core.Node {
-	var children []core.Node
-	if icon != nil {
-		children = append(children, ui.Icon(icon, 16, func() core.Color { return appAccentInk }))
-	}
-	if showText {
-		children = append(children, core.Text{Content: label, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, Color: appAccentInk}})
-	}
-	return base.Button{
-		Label: label, OnPress: func(core.PressEvent) { do() },
-		Style: core.Style{
-			Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-			Gap: 6, Padding: core.Symmetric(8, 14), MinHeight: core.Pt(34),
-			CornerRadius: appCornerRadius, Background: appAccent,
-			Hover:        &core.Style{Background: appAccentHover},
-			Active:       &core.Style{Background: appAccentPressed},
-			FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: 1, OutlineColor: appAccent},
-		},
-		Children: children,
-	}
+func primaryControlStyle(cx *core.Scope) func() core.Style {
+	return roundedPaint(cx, func(p palette) core.Style {
+		return core.Style{Background: p.accent, Hover: &core.Style{Background: p.accentHover},
+			Active: &core.Style{Background: p.accentPressed}, FocusVisible: focusRing(p), Transition: controlMotion(cx)}
+	})
 }

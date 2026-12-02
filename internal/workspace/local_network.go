@@ -44,19 +44,20 @@ func (w *workspace) withHostPermission(cx *core.Scope, state *profileConnect, in
 	state.cancel = func() {
 		cancel()
 		state.pending.Set(-1)
-		w.notice.Set("")
+		state.unlocking.Set(false)
 	}
+	w.messages.dismiss(connectMessage)
 	state.pending.Set(index)
-	w.notice.Set("正在请求本地网络访问权限…")
+	state.unlocking.Set(true)
 	cx.RequestPermission(core.PermissionLocalNetwork, func(status core.PermissionStatus) {
 		defer cancel()
 		if ctx.Err() != nil {
 			return
 		}
 		state.pending.Set(-1)
-		w.notice.Set("")
+		state.unlocking.Set(false)
 		if msg := localNetworkNotice(status); msg != "" {
-			w.notice.Set(msg)
+			w.messages.warning(connectMessage, msg)
 			return
 		}
 		connect()

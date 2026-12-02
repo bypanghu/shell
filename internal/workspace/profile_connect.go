@@ -28,6 +28,8 @@ func profileAddress(p config.Profile) string {
 	return endpoint
 }
 
+const connectMessage = "host-connect-message"
+
 func (w *workspace) connectProfile(cx *core.Scope, state *profileConnect, index int, p config.Profile) {
 	if state.pending.GetUntracked() >= 0 {
 		return
@@ -37,7 +39,7 @@ func (w *workspace) connectProfile(cx *core.Scope, state *profileConnect, index 
 		w.openProfileCommand(p)
 		return
 	}
-	w.notice.Set("")
+	w.messages.dismiss(connectMessage)
 	state.unknown.Set(-1)
 	state.pending.Set(index)
 	ctx, cancel := context.WithCancel(cx.Context())
@@ -57,18 +59,18 @@ func (w *workspace) connectProfile(cx *core.Scope, state *profileConnect, index 
 			switch {
 			case errors.Is(err, auth.ErrUnknownHost):
 				state.unknown.Set(index)
-				w.notice.Set(err.Error())
+				w.messages.warning(connectMessage, "SSH 主机尚未受信任，请使用交互式 SSH 核对指纹。")
 			case errors.Is(err, context.DeadlineExceeded):
-				w.notice.Set("连接 SSH 服务器超时")
+				w.messages.failure(connectMessage, "连接 SSH 服务器超时，请检查地址、端口和网络。")
 			case errors.Is(err, config.ErrPasswordUnlock):
-				w.notice.Set("无法解锁 SSH 密码，请编辑主机并重新输入 SSH 密码。")
+				w.messages.failure(connectMessage, "无法解锁 SSH 密码，请编辑主机并重新输入 SSH 密码。")
 			default:
-				w.notice.Set(err.Error())
+				w.messages.failure(connectMessage, "无法连接 SSH 服务器。"+err.Error())
 			}
 			return
 		}
-		if conn != nil {
-			w.open(p.Label, terminal.Options{Conn: conn}, sshSource(p, false))
+		if conn != nil && w.open(p.Label, terminal.Options{Conn: conn}, sshSource(p, false)) {
+			w.messages.success(connectMessage, "已连接「"+p.Label+"」")
 		}
 	}
 	dial := func(resolve auth.PasswordResolver) {

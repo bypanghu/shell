@@ -32,7 +32,7 @@ func (w *workspace) duplicateSession(s *session) {
 				return i, p, true
 			}
 		}
-		w.notice.Set("原 SSH 配置已删除或更改，请从主机列表重新连接。")
+		w.messages.warning("session-profile", "原 SSH 配置已删除或更改，请从主机列表重新连接。")
 		return -1, config.Profile{}, false
 	}
 	i, p, ok := lookup()

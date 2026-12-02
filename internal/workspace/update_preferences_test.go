@@ -16,13 +16,14 @@ func TestUpdatePanelRetryAndOpenRelease(t *testing.T) {
 	responses <- errors.New("offline")
 	responses <- nil
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return updatePanel(cx, "0.1.9", func(context.Context, string) (update.Result, error) {
+		messages := newMessageCenter(cx)
+		return core.View{Style: fill, Children: []core.Node{updatePanel(cx, messages, "0.1.9", func(context.Context, string) (update.Result, error) {
 			return update.Result{Tag: "v0.1.10", Newer: true}, <-responses
-		})
+		}), messages.node()}}
 	})
 	app.Find("text:当前版本：0.1.9")
 	app.Press("role:button 检查更新")
-	app.WaitFor("text:检查失败：offline", time.Second)
+	app.WaitFor("text:检查更新失败，请检查网络后重试。offline", time.Second)
 	app.Press("role:button 检查更新")
 	app.WaitFor("text:最新发布：v0.1.10", time.Second)
 	app.Press("role:button 打开发布页")

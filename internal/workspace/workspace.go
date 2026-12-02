@@ -32,13 +32,13 @@ type workspace struct {
 	active     *session
 	page       string
 	revision   *core.Signal[int]
-	notice     *core.Signal[string]
+	messages   *messageCenter
 }
 
 func Root(cx *core.Scope) core.Node {
 	dir, err := os.UserConfigDir()
 	path := filepath.Join(dir, "dev.cyros.shell", "settings.json")
-	w := &workspace{cx: cx, path: path, unlockKey: config.DeriveAppUnlockKey(path), settings: config.Defaults(), loadErr: err, revision: core.NewSignal(cx, 0), notice: core.NewSignal(cx, "")}
+	w := &workspace{cx: cx, path: path, unlockKey: config.DeriveAppUnlockKey(path), settings: config.Defaults(), loadErr: err, revision: core.NewSignal(cx, 0), messages: newMessageCenter(cx)}
 	if err == nil {
 		w.settings, w.loadErr = config.Load(w.path)
 	}
@@ -58,7 +58,7 @@ func Root(cx *core.Scope) core.Node {
 	cx.OnKey("mod+,", w.openSettings)
 	w.openLocal()
 	if w.loadErr != nil {
-		w.notice.Set("无法读取配置，已暂停保存：" + w.loadErr.Error())
+		w.messages.failure("load-settings", "无法读取配置，已暂停保存："+w.loadErr.Error())
 	}
 	cx.Cleanup(func() {
 		clear(w.unlockKey)
@@ -70,10 +70,10 @@ func Root(cx *core.Scope) core.Node {
 	return w.layout(cx)
 }
 func (w *workspace) refresh()         { w.revision.Update(func(n int) int { return n + 1 }) }
-func (w *workspace) show(page string) { w.page = page; w.notice.Set(""); w.refresh() }
+func (w *workspace) show(page string) { w.page = page; w.refresh() }
 func (w *workspace) persist(s config.Settings) bool {
 	if err := w.saveSettings(s); err != nil {
-		w.notice.Set(err.Error())
+		w.messages.failure("save-settings", "保存失败："+err.Error())
 		return false
 	}
 	return true
@@ -93,13 +93,13 @@ func (w *workspace) openLocal() { w.openLocalShell(w.settings.LocalShell) }
 func (w *workspace) openLocalShell(path string) {
 	opts, err := localshell.Options(path)
 	if err != nil {
-		w.notice.Set(err.Error() + "。请到「设置 → 终端行为」重新选择本地 Shell。")
+		w.messages.failure("local-shell", err.Error()+"。请到「设置 → 终端行为」重新选择本地 Shell。")
 		return
 	}
 	w.open("Local Shell", opts, sessionSource{shell: path})
 }
 
-func (w *workspace) open(name string, opts terminal.Options, source sessionSource) {
+func (w *workspace) open(name string, opts terminal.Options, source sessionSource) bool {
 	s := &session{name: name, source: source, status: core.NewSignal(w.cx, "")}
 	opts = configureTerminalCursor(opts, w.settings)
 	opts.OnExit = func(code int) { w.cx.Post(func() { s.status.Set(fmt.Sprintf("已退出 · %d", code)) }) }
@@ -108,8 +108,8 @@ func (w *workspace) open(name string, opts terminal.Options, source sessionSourc
 		if opts.Conn != nil {
 			opts.Conn.Close()
 		}
-		w.notice.Set(err.Error())
-		return
+		w.messages.failure("open-terminal", "无法打开终端："+err.Error())
+		return false
 	}
 	w.nextID++
 	s.id, s.term = w.nextID, t
@@ -117,6 +117,7 @@ func (w *workspace) open(name string, opts terminal.Options, source sessionSourc
 		w.sessions.Set(append(slices.Clone(w.sessions.GetUntracked()), s))
 		w.selectSession(s)
 	})
+	return true
 }
 
 func (w *workspace) selectSession(s *session) {
@@ -128,7 +129,7 @@ func (w *workspace) selectSession(s *session) {
 
 func (w *workspace) console() core.Node {
 	if w.active == nil {
-		return panel("终端", text("没有打开的会话", 14), core.View{Style: core.Style{AlignItems: core.AlignStart}, Children: []core.Node{
+		return panel("终端", text("没有打开的会话"), core.View{Style: core.Style{AlignItems: core.AlignStart}, Children: []core.Node{
 			w.primaryButton("打开Local Shell", w.openLocal),
 		}})
 	}

@@ -3,7 +3,6 @@ package workspace
 import (
 	"fmt"
 	"slices"
-	"strconv"
 
 	"cyros.com/shell/internal/config"
 	"github.com/nsgo-dev/nsgo/base"
@@ -41,64 +40,44 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 		target.Set(&hostEditorTarget{index: index, opener: opener})
 	}
 	add := new(core.Ref)
+	emptyAdd := new(core.Ref)
+	importing := core.NewSignal(cx, false)
+	exporting := core.NewSignal(cx, false)
+	startImport := func() { w.importProfiles(cx, importing, func() { cards.Set(entries()) }) }
 	return core.View{Style: fill, TestID: "hosts-page", Children: []core.Node{
 		core.View{
-			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(14, 24), Gap: 10},
-			StyleFunc: paint(cx, func(p palette) core.Style {
-				return core.Style{Background: p.surface, Borders: core.Edges{Bottom: 1}, BorderColor: p.border}
-			}),
+			Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(20, 24), Gap: 8},
+			StyleFunc: paint(cx, groundStyle),
 			Children: []core.Node{
-				hostHeading(cx, "主机"),
-				core.Show{When: func() bool { return len(cards.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{
-						ContentFunc: func() string { return fmt.Sprintf("%d 个连接", len(cards.Get())) },
-						Style:       core.Style{FontSize: 12, Padding: core.Symmetric(3, 9), CornerRadius: appCornerRadius},
-						StyleFunc:   paint(cx, func(p palette) core.Style { return core.Style{Color: p.muted, Background: p.control} }),
-					}
-				}},
+				core.Text{Content: "SSH 主机", Role: core.RoleHeader, AccessibilityLevel: func() int { return 1 },
+					Style: core.Style{FontSize: 20, FontWeight: core.FontWeightSemibold}, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })},
 				spacer(),
-				hostToolbarButton(cx, "导入", lucide.Download, func() { w.importProfiles(cx, func() { cards.Set(entries()) }) }),
-				hostToolbarButton(cx, "导出", lucide.Upload, w.exportProfiles),
+				hostToolbarButton(cx, "导入", "正在导入…", lucide.Download, importing.Get, startImport),
+				hostToolbarButton(cx, "导出", "正在导出…", lucide.Upload, exporting.Get, func() { w.exportProfiles(cx, exporting) }),
 				w.addHostButton(cx, add, func() { openEditor(-1, add) }),
 			},
 		},
-		core.Scroll{Style: fill, StyleFunc: paint(cx, groundStyle), Children: []core.Node{core.View{
-			Class: "py-2",
-			Style: core.Style{Gap: 16},
-			Children: []core.Node{
-				core.Show{When: func() bool { return len(cards.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
-					return core.View{
-						Style:     core.Style{MaxWidth: core.Pt(420), AlignSelf: core.AlignCenter, Margin: core.Edges{Top: 40}, Padding: core.All(28), Gap: 14, AlignItems: core.AlignCenter},
-						StyleFunc: hostCardSurface(cx),
-						Children: []core.Node{
-							core.View{
-								Style:     core.Style{Width: core.Pt(48), Height: core.Pt(48), CornerRadius: appCornerRadius, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-								StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Background: p.control} }),
-								Children:  []core.Node{ui.Icon(lucide.Server, 22, func() core.Color { return paint(cx, mutedStyle)().Color })},
-							},
-							core.Text{
-								Content:   "尚未保存 SSH 主机",
-								Style:     core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold},
-								StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} }),
-							},
-							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Margin: core.Edges{Top: 4}}, Children: []core.Node{
-								w.primaryButton("添加第一台主机", func() { openEditor(-1, add) }),
-								hostToolbarButton(cx, "从 JSON 导入", lucide.Download, func() { w.importProfiles(cx, func() { cards.Set(entries()) }) }),
-							}},
-						},
-					}
+		core.Scroll{Style: fill, StyleFunc: paint(cx, groundStyle), Children: []core.Node{
+			core.View{Style: core.Style{Margin: core.Edges{Left: 24, Right: 24, Bottom: 24}, BorderWidth: 1, CornerRadius: 10},
+				StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Background: p.surface, BorderColor: p.border} }),
+				Children: []core.Node{
+					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(12, 16), Gap: 8}, Children: []core.Node{
+						ui.Icon(lucide.Server, 15, func() core.Color { return paletteFor(cx).controlText }),
+						text("已保存的主机"), spacer(),
+						core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 台", len(cards.Get())) }, StyleFunc: paint(cx, mutedStyle)},
+					}},
+					core.Show{When: func() bool { return len(cards.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
+						return hostListEmpty(cx, emptyAdd, func() { openEditor(-1, emptyAdd) }, importing.Get, startImport)
+					}},
+					core.View{TestID: "host-cards", Children: []core.Node{core.Each(cards.Get, func(item profileEntry) int { return item.index },
+						func(row *core.Scope, item func() profileEntry, _ func() int) core.Node {
+							return w.profileRow(cx, row, state, item, openEditor)
+						})}},
 				}},
-				core.View{TestID: "host-cards", Style: core.Style{
-					Display: core.DisplayGrid, GridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", Gap: 16,
-				}, Children: []core.Node{core.Each(cards.Get, func(item profileEntry) int { return item.index },
-					func(card *core.Scope, item func() profileEntry, _ func() int) core.Node {
-						return w.profileCard(cx, card, state, item, openEditor)
-					})}},
-			},
-		}}},
+		}},
 		core.Show{When: func() bool { return target.Get() != nil }, Then: func(dialog *core.Scope) core.Node {
 			edit := target.GetUntracked()
-			return w.hostEditorDialog(dialog, edit.index, func(result hostEditResult) {
+			return w.hostEditorDialog(dialog, edit, func(result hostEditResult) {
 				target.Set(nil)
 				if result != hostCanceled {
 					if result == hostDeleted || state.unknown.GetUntracked() == edit.index {
@@ -107,7 +86,7 @@ func (w *workspace) profiles(cx *core.Scope) core.Node {
 					cards.Set(entries())
 				}
 				// The modal must be removed before a node behind it can take focus.
-				if result == hostDeleted {
+				if result == hostDeleted || result == hostSaved && edit.opener == emptyAdd {
 					cx.Post(add.Focus)
 				} else {
 					cx.Post(edit.opener.Focus)
@@ -121,220 +100,55 @@ func (w *workspace) addHostButton(cx *core.Scope, ref *core.Ref, press func()) c
 	const label = "新建主机"
 	return base.Button{
 		Ref: ref, Label: label, TestID: "add-host", OnPress: func(core.PressEvent) { press() },
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 6, Padding: core.Symmetric(7, 13), MinHeight: core.Pt(34)},
-		StyleFunc: func() core.Style {
-			return core.Style{CornerRadius: cx.Theme().Radius, Background: appAccent,
-				Hover: &core.Style{Background: appAccentHover}, Active: &core.Style{Background: appAccentPressed},
-				FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: 1, OutlineColor: appAccent}}
-		},
+		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 6, Padding: core.Symmetric(7, 13), MinHeight: core.Pt(34)},
+		StyleFunc: primaryControlStyle(cx),
 		Children: []core.Node{
-			ui.Icon(lucide.Plus, 15, func() core.Color { return appAccentInk }),
-			core.Text{Content: label, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightSemibold, Color: appAccentInk}},
+			ui.Icon(lucide.Plus, 15, func() core.Color { return paletteFor(cx).accentInk }),
+			core.Text{Content: label, Style: core.Style{FontWeight: core.FontWeightSemibold}, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.accentInk} })},
 		},
 	}
 }
 
-func hostToolbarButton(cx *core.Scope, label string, icon func() *core.SVG, press func()) core.Node {
+func hostToolbarButton(cx *core.Scope, label, loading string, icon func() *core.SVG, busy func() bool, press func()) core.Node {
+	content := func() string {
+		if busy() {
+			return loading
+		}
+		return label
+	}
 	return base.Button{
-		Label: label, OnPress: func(core.PressEvent) { press() },
+		LabelFunc: content, Disabled: busy, OnPress: func(core.PressEvent) { press() },
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 6, Padding: core.Symmetric(7, 12), MinHeight: core.Pt(34)},
 		StyleFunc: roundedPaint(cx, func(p palette) core.Style {
 			return core.Style{
 				Background: p.surface, BorderWidth: 1, BorderColor: p.border,
 				Hover: &core.Style{Background: p.control}, Active: &core.Style{Background: p.selected},
-				FocusVisible: ui.FocusRing(cx, -1),
+				FocusVisible: focusRing(p), Disabled: &core.Style{Opacity: core.Alpha(.65)},
 			}
 		}),
 		Children: []core.Node{
 			ui.Icon(icon, 14, func() core.Color { return paint(cx, mutedStyle)().Color }),
-			core.Text{Content: label, Style: core.Style{FontSize: 13}, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })},
+			core.Text{ContentFunc: content, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })},
 		},
 	}
 }
 
 func hostHeading(cx *core.Scope, label string) core.Node {
 	return core.Text{Content: label, Role: core.RoleHeader, AccessibilityLevel: func() int { return 1 },
-		Style:     core.Style{FontSize: 20, FontWeight: core.FontWeightSemibold},
+		Style:     core.Style{FontWeight: core.FontWeightSemibold},
 		StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })}
-}
-
-func hostCardSurface(cx *core.Scope) func() core.Style {
-	return paint(cx, func(p palette) core.Style {
-		shadow := core.RGBA(0, 0.04)
-		if cx.Dark() {
-			shadow = core.RGBA(0, 0.22)
-		}
-		return core.Style{
-			Background:   p.surface,
-			CornerRadius: cx.Theme().Radius,
-			BorderWidth:  1,
-			BorderColor:  p.border,
-			Shadows:      []core.BoxShadow{{Offset: core.Point{Y: 1}, Blur: 4, Color: shadow}},
-			Hover:        &core.Style{BorderColor: p.selected},
-		}
-	})
-}
-
-func authIcon(method string) func() *core.SVG {
-	switch method {
-	case config.AuthKey:
-		return lucide.KeyRound
-	case config.AuthPassword, config.AuthConfigPassword:
-		return lucide.Lock
-	default:
-		return lucide.ShieldCheck
-	}
-}
-
-func (w *workspace) profileCard(list, cx *core.Scope, state *profileConnect, item func() profileEntry, edit func(int, *core.Ref)) core.Node {
-	i := item().index // Profiles are appended or updated in place; the slot is stable.
-	id := strconv.Itoa(i)
-	address := func() string { return profileAddress(item().Profile) }
-	isPending := func() bool { return state.pending.Get() == i }
-	connectText := func() string {
-		if isPending() && state.unlocking.Get() {
-			return "等待解锁"
-		}
-		if isPending() {
-			return "停止连接"
-		}
-		return "连接"
-	}
-	editRef := new(core.Ref)
-	return core.View{TestID: "host-card-" + id, Style: core.Style{Padding: core.All(16), Gap: 14}, StyleFunc: hostCardSurface(cx), Children: []core.Node{
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
-			core.View{
-				Style: core.Style{Width: core.Pt(34), Height: core.Pt(34), CornerRadius: appCornerRadius, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0},
-				StyleFunc: paint(cx, func(p palette) core.Style {
-					amount := uint32(16)
-					if cx.Dark() {
-						amount = 24
-					}
-					return core.Style{Background: tint(p.surface, parseColor(item().Color), amount)}
-				}),
-				Children: []core.Node{ui.Icon(lucide.Terminal, 16, func() core.Color { return parseColor(item().Color) })},
-			},
-			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, Gap: 2}, Children: []core.Node{
-				core.Text{ContentFunc: func() string { return item().Label }, Role: core.RoleHeader, AccessibilityLevel: func() int { return 2 }, MaxLines: 1,
-					Style:     core.Style{FontSize: 15, TextOverflow: core.EllipsizeTail, FontWeight: core.FontWeightSemibold},
-					StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })},
-				core.Text{ContentFunc: address, MaxLines: 1,
-					Style:     core.Style{FontSize: 12.5, TextOverflow: core.EllipsizeMiddle},
-					StyleFunc: paint(cx, mutedStyle)},
-			}},
-		}},
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, Children: []core.Node{
-			core.View{
-				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, Padding: core.Symmetric(4, 8), CornerRadius: appCornerRadius, BorderWidth: 1},
-				StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Background: p.ground, BorderColor: p.border} }),
-				Children: []core.Node{
-					core.Dynamic(func(badge *core.Scope) core.Node {
-						return ui.Icon(authIcon(item().AuthMethod()), 12, func() core.Color { return paint(badge, mutedStyle)().Color })
-					}),
-					core.Text{ContentFunc: func() string { return "SSH · " + authLabel(item().AuthMethod()) }, Style: core.Style{FontSize: 12}, StyleFunc: paint(cx, mutedStyle)},
-				},
-			},
-		}},
-		core.View{
-			Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Edges{Top: 12}},
-			StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Borders: core.Edges{Top: 1}, BorderColor: p.border} }),
-			Children: []core.Node{
-				hostConnectButton(cx, "connect-host-"+id, connectText, func() string { return connectText() + " " + item().Label },
-					isPending, func() bool { n := state.pending.Get(); return n >= 0 && (n != i || state.unlocking.Get()) }, func() {
-						if state.pending.GetUntracked() == i {
-							state.cancel()
-							return
-						}
-						p := item().Profile
-						w.withHostPermission(list, state, i, p.Host, func() { w.connectProfile(list, state, i, p) })
-					}),
-				hostEditButton(cx, editRef, "edit-host-"+id, func() string { return "编辑主机 " + item().Label },
-					func() { edit(i, editRef) }),
-			},
-		},
-		core.Show{When: isPending, Then: func(cx *core.Scope) core.Node {
-			return core.Text{Role: core.RoleStatus, Content: "正在连接…", Style: core.Style{FontSize: 12.5}, StyleFunc: paint(cx, mutedStyle)}
-		}},
-		core.Show{When: func() bool { return state.unknown.Get() == i }, Then: func(cx *core.Scope) core.Node {
-			label := func() string { return "使用交互式 SSH 验证指纹" }
-			return hostCardButton(cx, nil, "verify-host-"+id, label, label, nil, func() {
-				p := item().Profile
-				w.withHostPermission(list, state, i, p.Host, func() { w.verifyProfile(p) })
-			})
-		}},
-	}}
-}
-
-func hostConnectButton(cx *core.Scope, id string, content, label func() string, pending, disabled func() bool, press func()) core.Node {
-	return base.Button{
-		TestID: id, LabelFunc: label, Disabled: disabled, OnPress: func(core.PressEvent) { press() },
-		Style: core.Style{FlexGrow: 1, Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 6, Padding: core.Symmetric(7, 12), MinHeight: core.Pt(32)},
-		StyleFunc: paint(cx, func(p palette) core.Style {
-			if pending() {
-				return core.Style{CornerRadius: cx.Theme().Radius, Background: p.control,
-					Hover: &core.Style{Background: p.selected}, Active: &core.Style{Background: activeFill(cx)},
-					FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: -2, OutlineColor: appAccent},
-					Disabled:     &core.Style{Opacity: core.Alpha(.55)}}
-			}
-			return core.Style{CornerRadius: cx.Theme().Radius, Background: appAccent,
-				Hover: &core.Style{Background: appAccentHover}, Active: &core.Style{Background: appAccentPressed},
-				FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: 1, OutlineColor: appAccent},
-				Disabled:     &core.Style{Opacity: core.Alpha(.55)}}
-		}),
-		Children: []core.Node{
-			core.Show{When: func() bool { return !pending() }, Then: func(*core.Scope) core.Node {
-				return ui.Icon(lucide.Play, 13, func() core.Color { return appAccentInk })
-			}},
-			core.Text{ContentFunc: content, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightSemibold},
-				StyleFunc: paint(cx, func(p palette) core.Style {
-					if pending() {
-						return core.Style{Color: p.ink}
-					}
-					return core.Style{Color: appAccentInk}
-				})},
-		},
-	}
-}
-
-func hostEditButton(cx *core.Scope, ref *core.Ref, id string, label func() string, press func()) core.Node {
-	return base.Button{
-		Ref: ref, TestID: id, LabelFunc: label, OnPress: func(core.PressEvent) { press() },
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 5, Padding: core.Symmetric(7, 12), MinHeight: core.Pt(32)},
-		StyleFunc: paint(cx, func(p palette) core.Style {
-			return core.Style{CornerRadius: cx.Theme().Radius, Background: p.control,
-				Hover: &core.Style{Background: p.selected}, Active: &core.Style{Background: activeFill(cx)},
-				FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: -2, OutlineColor: appAccent}}
-		}),
-		Children: []core.Node{
-			ui.Icon(lucide.Pencil, 13, func() core.Color { return paint(cx, mutedStyle)().Color }),
-			core.Text{Content: "编辑", Style: core.Style{FontSize: 13},
-				StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })},
-		},
-	}
-}
-
-func hostCardButton(cx *core.Scope, ref *core.Ref, id string, content, label func() string, disabled func() bool, press func()) core.Node {
-	return base.Button{
-		Ref: ref, TestID: id, LabelFunc: label, Disabled: disabled, OnPress: func(core.PressEvent) { press() },
-		Style: core.Style{AlignSelf: core.AlignStart, Padding: core.Symmetric(7, 11), MinHeight: core.Pt(32), JustifyContent: core.JustifyCenter},
-		StyleFunc: paint(cx, func(p palette) core.Style {
-			return core.Style{CornerRadius: cx.Theme().Radius, Background: p.control,
-				Hover: &core.Style{Background: p.selected}, Active: &core.Style{Background: activeFill(cx)},
-				FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: -2, OutlineColor: appAccent},
-				Disabled:     &core.Style{Opacity: core.Alpha(.55)}}
-		}),
-		Children: []core.Node{core.Text{ContentFunc: content, Style: core.Style{FontSize: 13},
-			StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })}},
-	}
 }
 
 func (w *workspace) openProfileCommand(p config.Profile) {
 	cmd, err := p.Command()
 	if err != nil {
-		w.notice.Set(err.Error())
+		w.messages.failure("host-connect-message", "无法打开 SSH 会话，请检查主机设置。"+err.Error())
 		return
 	}
-	w.open(p.Label, terminal.Options{Command: cmd}, sshSource(p, false))
+	if w.open(p.Label, terminal.Options{Command: cmd}, sshSource(p, false)) {
+		// The interactive process is running; authentication happens in it.
+		w.messages.success(connectMessage, "已启动 SSH 会话「"+p.Label+"」")
+	}
 }
 
 func (w *workspace) verifyProfile(p config.Profile) {
@@ -342,7 +156,7 @@ func (w *workspace) verifyProfile(p config.Profile) {
 	p.Auth, p.CredentialID, p.EncryptedPassword = config.AuthInteractive, "", nil
 	cmd, err := p.Command()
 	if err != nil {
-		w.notice.Set(err.Error())
+		w.messages.failure("host-connect-message", "无法打开 SSH 会话，请检查主机设置。"+err.Error())
 		return
 	}
 	// Use the actual configured endpoint, not a HostName/ProxyCommand alias.
@@ -351,10 +165,17 @@ func (w *workspace) verifyProfile(p config.Profile) {
 	w.open(p.Label, terminal.Options{Command: cmd}, source)
 }
 
-func (w *workspace) importProfiles(cx *core.Scope, refreshed func()) {
+func (w *workspace) importProfiles(cx *core.Scope, busy *core.Signal[bool], refreshed func()) {
+	if busy.GetUntracked() {
+		return
+	}
+	const id = "host-import-message"
+	w.messages.dismiss(id)
+	busy.Set(true)
 	cx.PickFiles(core.PickFilesOptions{Types: []string{".json"}, Title: "导入 SSH 连接"}, func(fs []core.File, err error) {
+		defer busy.Set(false)
 		if err != nil {
-			w.notice.Set(err.Error())
+			w.messages.failure(id, "无法打开文件选择器，请重试。"+err.Error())
 			return
 		}
 		if len(fs) == 0 {
@@ -362,35 +183,44 @@ func (w *workspace) importProfiles(cx *core.Scope, refreshed func()) {
 		}
 		r, err := fs[0].Open()
 		if err != nil {
-			w.notice.Set(err.Error())
+			w.messages.failure(id, "无法读取导入文件，请检查文件权限。"+err.Error())
 			return
 		}
 		defer r.Close()
 		ps, err := config.Import(r)
 		if err != nil {
-			w.notice.Set(err.Error())
+			w.messages.failure(id, "导入失败，请检查 JSON 文件格式。"+err.Error())
 			return
 		}
 		s := w.settings
 		s.Profiles = append(slices.Clone(s.Profiles), ps...)
-		if w.persist(s) {
-			refreshed()
-			w.notice.Set(fmt.Sprintf("已导入 %d 个连接；请在本机重新配置认证。", len(ps)))
+		if err := w.saveSettings(s); err != nil {
+			w.messages.failure(id, "无法保存导入的连接。"+err.Error())
+			return
 		}
+		refreshed()
+		w.messages.success(id, fmt.Sprintf("已导入 %d 个连接；请在本机重新配置认证。", len(ps)))
 	})
 }
 
-func (w *workspace) exportProfiles() {
-	b, err := config.Export(w.settings.Profiles)
-	if err != nil {
-		w.notice.Set(err.Error())
+func (w *workspace) exportProfiles(cx *core.Scope, busy *core.Signal[bool]) {
+	if busy.GetUntracked() {
 		return
 	}
-	w.cx.SaveFile(core.SaveOptions{Name: "ssh-profiles.json", MIME: "application/json", Data: b}, func(saved bool, _ string, err error) {
+	const id = "host-export-message"
+	w.messages.dismiss(id)
+	b, err := config.Export(w.settings.Profiles)
+	if err != nil {
+		w.messages.failure(id, "无法导出连接。"+err.Error())
+		return
+	}
+	busy.Set(true)
+	cx.SaveFile(core.SaveOptions{Name: "ssh-profiles.json", MIME: "application/json", Data: b}, func(saved bool, _ string, err error) {
+		busy.Set(false)
 		if err != nil {
-			w.notice.Set(err.Error())
+			w.messages.failure(id, "导出失败，请检查保存位置的权限后重试。"+err.Error())
 		} else if saved {
-			w.notice.Set("已导出 SSH 连接；备份不包含本地凭据或私钥路径。")
+			w.messages.success(id, "已导出 SSH 连接；备份不包含本地凭据或私钥路径。")
 		}
 	})
 }

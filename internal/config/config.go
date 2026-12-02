@@ -68,6 +68,7 @@ func validAppearance(value string) bool {
 type Settings struct {
 	LocalShell      string    `json:"local_shell,omitempty"` // empty follows the user's login shell
 	Appearance      string    `json:"appearance"`
+	Accent          string    `json:"accent"` // an Accent ID
 	CopyOnSelect    bool      `json:"copy_on_select"`
 	RightClickPaste bool      `json:"right_click_paste"`
 	LineNumbers     bool      `json:"line_numbers"`
@@ -80,7 +81,7 @@ type Settings struct {
 }
 
 func Defaults() Settings {
-	return Settings{Version: 1, Appearance: AppearanceSystem, Font: "Menlo", Size: 14, Profiles: []Profile{},
+	return Settings{Version: 1, Appearance: AppearanceSystem, Accent: DefaultAccent, Font: "Menlo", Size: 14, Profiles: []Profile{},
 		RightClickPaste: true, CursorBlink: true, CursorStyle: CursorBlock}
 }
 
@@ -188,6 +189,9 @@ func (s Settings) Validate() error {
 	}
 	if !validAppearance(s.Appearance) {
 		return errors.New("不支持的外观模式")
+	}
+	if _, ok := FindAccent(s.Accent); !ok {
+		return errors.New("不支持的强调色")
 	}
 	if !validText(s.Font) || s.Size < 8 || s.Size > 72 {
 		return errors.New("请输入字体名称，字号范围为 8–72 pt")

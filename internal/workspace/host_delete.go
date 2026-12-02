@@ -42,13 +42,18 @@ func (w *workspace) deleteHostButton(cx *core.Scope, original config.Profile, re
 				report(err.Error())
 				return
 			}
-			w.notice.Set("")
+			var cleanupFailed bool
 			if original.CredentialID != "" && !slices.ContainsFunc(s.Profiles, func(p config.Profile) bool {
 				return p.CredentialID == original.CredentialID && p.SameEndpoint(original)
 			}) {
 				if err := auth.DeletePassword(original); err != nil && !errors.Is(err, auth.ErrMissing) {
-					w.notice.Set("主机已删除，但未能清理钥匙串密码，请在钥匙串访问中手动清理。")
+					cleanupFailed = true
 				}
+			}
+			if cleanupFailed {
+				w.messages.warning("host-delete-message", "连接已删除，但未能清理钥匙串密码，请在钥匙串访问中手动清理。")
+			} else {
+				w.messages.success("host-delete-message", "已删除连接")
 			}
 			done(hostDeleted)
 		})

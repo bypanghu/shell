@@ -14,8 +14,8 @@ func (w *workspace) terminalNode(s *session) core.Node {
 			Terminal:  s.term,
 			Ref:       ref,
 			Font:      core.Font{Family: prefs.Font, Size: core.Points(prefs.Size)},
-			Theme:     nativeTerminalTheme(lightColors, lightColors.Text, lightColors.Terminal),
-			DarkTheme: nativeTerminalTheme(darkColors, darkColors.Gold, darkColors.ActiveInk),
+			Theme:     nativeTerminalTheme(lightColors),
+			DarkTheme: nativeTerminalTheme(darkColors),
 			AutoFocus: true, MinimumContrast: 4.5,
 			RightClickAction: terminal.RightClickContextMenu,
 			Padding:          terminal.Padding{X: 12, Y: terminalPaddingY},
@@ -42,7 +42,7 @@ func (w *workspace) terminalNode(s *session) core.Node {
 		}
 		return core.View{
 			Style:     core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Overflow: core.Hidden},
-			StyleFunc: paint(cx, framed),
+			StyleFunc: paint(cx, surfaceStyle),
 			Children:  []core.Node{terminalViewport(cx, gutter, terminalScreen(view, offset))},
 		}
 	})
@@ -73,8 +73,8 @@ func bindTerminalSelectionCopy(cx *core.Scope, ref *terminal.Ref) {
 	})
 }
 
-func nativeTerminalTheme(p config.Palette, cursor, cursorText string) *terminal.Theme {
-	theme := &terminal.Theme{Background: parseColor(p.Terminal), Foreground: parseColor(p.Text), Cursor: parseColor(cursor), CursorText: parseColor(cursorText), Selection: parseColor(p.TerminalSelection)}
+func nativeTerminalTheme(p config.Palette) *terminal.Theme {
+	theme := &terminal.Theme{Background: parseColor(p.Terminal), Foreground: parseColor(p.Text), Cursor: parseColor(p.Accent), CursorText: parseColor(p.AccentInk), Selection: parseColor(p.TerminalSelection)}
 	for i, value := range p.ANSI {
 		theme.Palette[i] = parseColor(value)
 	}

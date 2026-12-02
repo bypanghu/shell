@@ -8,7 +8,6 @@ import (
 
 	"cyros.com/shell/internal/auth"
 	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -16,14 +15,16 @@ import (
 var TestConnection = auth.TestConnectionStages
 
 type hostTestProgress struct {
-	open, running    bool
-	tcp, ssh, detail string
+	open, running, passed bool
+	tcp, ssh, detail      string
+	tcpState, sshState    stepState
 }
 
 type hostTestDialog struct {
 	*core.Signal[hostTestProgress]
 	cx     *core.Scope
 	cancel context.CancelFunc
+	origin *core.Point
 }
 
 func newHostTestDialog(cx *core.Scope) *hostTestDialog {
@@ -46,7 +47,7 @@ func (d *hostTestDialog) invalid(message string) {
 func (d *hostTestDialog) start(p config.Profile, resolve auth.PasswordResolver, passed func()) {
 	ctx, cancel := context.WithCancel(d.cx.Context())
 	d.cancel = cancel
-	d.Set(hostTestProgress{open: true, running: true, tcp: "正在连接 " + net.JoinHostPort(p.Host, strconv.Itoa(p.Port)) + "…", ssh: "等待 TCP 握手"})
+	d.Set(hostTestProgress{open: true, running: true, tcpState: stepRunning, tcp: "正在连接 " + net.JoinHostPort(p.Host, strconv.Itoa(p.Port)) + "…", ssh: "等待 TCP 握手"})
 	test := TestConnection
 	onTCP := func(addr string) {
 		d.cx.Post(func() {
@@ -54,6 +55,7 @@ func (d *hostTestDialog) start(p config.Profile, resolve auth.PasswordResolver, 
 				return
 			}
 			v := d.GetUntracked()
+			v.tcpState, v.sshState = stepDone, stepRunning
 			v.tcp = "已连接 · " + addr
 			v.ssh = "正在检查…"
 			d.Set(v)
@@ -68,13 +70,18 @@ func (d *hostTestDialog) start(p config.Profile, resolve auth.PasswordResolver, 
 			d.stop()
 			v := d.GetUntracked()
 			v.running = false
+			if result.TCPReachable && v.tcpState != stepDone {
+				v.tcpState, v.tcp = stepDone, "已连接"
+			}
 			switch {
 			case err != nil && !result.TCPReachable:
+				v.tcpState, v.sshState = stepFailed, stepWaiting
 				v.tcp, v.ssh, v.detail = "未连接", "未执行", err.Error()
 				if errors.Is(err, context.DeadlineExceeded) {
 					v.detail = "TCP 连接超时，请检查地址、端口和网络。"
 				}
 			case err != nil:
+				v.sshState = stepFailed
 				v.ssh, v.detail = "未通过", err.Error()
 				if errors.Is(err, context.DeadlineExceeded) {
 					v.detail = "TCP 已连接，但 SSH 握手或认证超时。"
@@ -82,6 +89,7 @@ func (d *hostTestDialog) start(p config.Profile, resolve auth.PasswordResolver, 
 					v.detail = "SSH 密码认证未通过，请检查用户名、密码，以及服务器是否允许密码登录。"
 				}
 			default:
+				v.sshState, v.passed = stepDone, true
 				v.ssh, v.detail = "认证成功", "连接测试成功"
 				if !result.CredentialsVerified {
 					v.ssh = "已识别 SSH 服务（未验证登录凭据）"
@@ -95,24 +103,31 @@ func (d *hostTestDialog) start(p config.Profile, resolve auth.PasswordResolver, 
 
 func (d *hostTestDialog) node() core.Node {
 	return core.Show{When: func() bool { return d.Get().open }, Then: func(cx *core.Scope) core.Node {
-		stage := func(id, title string, status func() string) core.Node {
-			return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{text(title, 14), core.Text{TestID: id, Role: core.RoleStatus, LiveRegion: core.LiveRegionPolite, ContentFunc: status, StyleFunc: paint(cx, mutedStyle)}}}
-		}
-		return base.Dialog{DefaultOpen: true, Label: "测试主机连接", TestID: "host-test-dialog", Animation: core.ModalNone, NoCloseOnBackdropPress: true,
-			OnOpenChange: func(open bool, _ base.Reason) {
-				if !open {
-					d.close()
+		messages := newMessageCenter(cx)
+		cx.Effect(func() {
+			v := d.Get()
+			if v.detail == "" {
+				return
+			}
+			cx.Untrack(func() {
+				if v.passed {
+					messages.success("host-test-result", v.detail)
+				} else {
+					messages.failure("host-test-result", v.detail)
 				}
-			},
-			BackdropStyle: core.Style{Background: core.RGBA(0, .35)}, PopupStyle: core.Style{Width: core.Pt(440), MaxWidth: core.Pct(92)},
-			PopupStyleFunc: roundedPaint(cx, surfaceStyle), Children: []core.Node{
-				core.View{Style: core.Style{Padding: core.All(20), Gap: 14}, Children: []core.Node{
-					hostHeading(cx, "测试主机连接"), stage("test-tcp-status", "1. TCP 握手", func() string { return d.Get().tcp }),
-					stage("test-ssh-status", "2. SSH 配置与认证", func() string { return d.Get().ssh }),
-					core.Show{When: func() bool { return d.Get().detail != "" }, Then: func(*core.Scope) core.Node {
-						return core.Text{TestID: "host-test-result", Role: core.RoleStatus, LiveRegion: core.LiveRegionPolite, ContentFunc: func() string { return d.Get().detail }, StyleFunc: paint(cx, mutedStyle)}
+			})
+		})
+		return zoomDialog{Label: "测试主机连接", TestID: "host-test-dialog", Width: 520, Origin: d.origin,
+			CloseOnBackdrop: func() bool { return !d.GetUntracked().running }, OnClose: d.close,
+			Children: []core.Node{
+				core.View{Style: core.Style{Padding: core.All(12), Gap: 12}, Children: []core.Node{
+					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 20}, Children: []core.Node{
+						hostHeading(cx, "测试主机连接"), core.Text{TestID: "host-test-summary", ContentFunc: func() string { return d.Get().summary() }, StyleFunc: paint(cx, mutedStyle)},
 					}},
-					row(spacer(), core.Show{When: func() bool { return d.Get().running }, Then: func(*core.Scope) core.Node { return button("取消测试", d.close) }, Else: func(*core.Scope) core.Node { return button("返回编辑", d.close) }}),
+					core.View{Children: []core.Node{
+						testStep(cx, 1, "TCP 握手", "test-tcp-status", func() stepState { return d.Get().tcpState }, func() string { return d.Get().tcp }),
+						testStep(cx, 2, "SSH 配置与认证", "test-ssh-status", func() stepState { return d.Get().sshState }, func() string { return d.Get().ssh }),
+					}},
 				}},
 			},
 		}

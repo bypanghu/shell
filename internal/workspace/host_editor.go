@@ -12,7 +12,6 @@ import (
 	"cyros.com/shell/internal/config"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 type hostEditorTarget struct {
@@ -20,28 +19,21 @@ type hostEditorTarget struct {
 	opener *core.Ref
 }
 
-func (w *workspace) hostEditorDialog(cx *core.Scope, index int, done func(hostEditResult)) core.Node {
+func (w *workspace) hostEditorDialog(cx *core.Scope, target *hostEditorTarget, done func(hostEditResult)) core.Node {
+	index := target.index
 	original := config.Profile{Port: 22, Color: "#69B6AD"}
-	title := "新建主机"
+	title := "新建 SSH 连接"
 	if index >= 0 {
 		original = w.settings.Profiles[index]
-		title = "编辑主机"
+		title = "编辑 SSH 连接"
 	}
-	return base.Dialog{
-		DefaultOpen: true, Label: title, TestID: "host-editor-dialog", Animation: core.ModalNone,
-		NoCloseOnBackdropPress: true,
-		OnOpenChange: func(open bool, _ base.Reason) {
-			if !open {
-				done(hostCanceled)
-			}
-		},
-		LayerStyle:    core.Style{PaddingEnv: core.EnvAll(core.EnvSafeArea)},
-		BackdropStyle: core.Style{Background: core.RGBA(0, .35)},
-		PopupStyle:    core.Style{Width: core.Pt(540), MaxWidth: core.Pct(94)},
-		PopupStyleFunc: roundedPaint(cx, func(p palette) core.Style {
-			return core.Style{Background: p.surface, CornerRadius: cx.Theme().Radius,
-				MaxHeight: core.Pt(max(0, cx.Env().Window().Height-40))}
-		}),
+	var origin *core.Point
+	if bounds, ok := target.opener.Bounds(); ok {
+		origin = &core.Point{X: bounds.Origin.X + bounds.Size.Width/2, Y: bounds.Origin.Y + bounds.Size.Height/2}
+	}
+	return zoomDialog{TestID: "host-editor-dialog", Label: title, Width: 620, Height: core.Pt(554), Origin: origin,
+		// Only an explicit cancel or Escape should discard the draft.
+		OnClose: func() { done(hostCanceled) },
 		Children: []core.Node{core.Func(func(form *core.Scope) core.Node {
 			return w.hostEditorForm(form, index, title, original, done)
 		})},
@@ -49,8 +41,8 @@ func (w *workspace) hostEditorDialog(cx *core.Scope, index int, done func(hostEd
 }
 
 func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original config.Profile, done func(hostEditResult)) core.Node {
-	message := core.NewSignal(cx, "")
-	report := func(s string) { message.Set(s) }
+	messages := newMessageCenter(cx)
+	report := func(s string) { messages.failure("host-editor-message", s) }
 	label, host, user := original.Label, original.Host, original.User
 	port := strconv.Itoa(original.Port)
 	color := core.NewSignal(cx, original.Color)
@@ -95,10 +87,11 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 		return p, nil
 	}
 
-	runTest := func() {
+	runTest := func(origin *core.Point) {
 		if diagnostic.GetUntracked().open {
 			return
 		}
+		diagnostic.origin = origin
 		tested.Set(false)
 		report("")
 		p, err := buildProfile(false)
@@ -220,11 +213,14 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 			return
 		}
 		forgetDraft()
-		w.notice.Set("")
+		var cleanupFailed bool
 		if original.CredentialID != "" && original.CredentialID != p.CredentialID && auth.Available {
-			if err := auth.DeletePassword(original); err != nil {
-				w.notice.Set(cleanupError)
-			}
+			cleanupFailed = auth.DeletePassword(original) != nil
+		}
+		if cleanupFailed {
+			w.messages.warning("host-save-message", "已保存连接。"+cleanupError)
+		} else {
+			w.messages.success("host-save-message", "已保存连接")
 		}
 		done(hostSaved)
 	}
@@ -245,9 +241,9 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 		}
 	}
 	cx.OnKeyWith("mod+enter", core.KeyOptions{When: core.KeyAlways}, save)
-	hostField := func(name string, value *string, autofocus bool) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{text(name, 13),
-			hostInputStyle(cx, core.Input{Label: name, TestID: name, DefaultValue: *value, AutoFocus: autofocus,
+	hostField := func(name, placeholder string, value *string, autofocus bool) core.Node {
+		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{text(name),
+			hostInputStyle(cx, core.Input{Label: name, TestID: name, Placeholder: placeholder, DefaultValue: *value, AutoFocus: autofocus,
 				OnChange: func(v string) {
 					*value = v
 					if value != &label {
@@ -260,64 +256,70 @@ func (w *workspace) hostEditorForm(cx *core.Scope, i int, title string, original
 	if i >= 0 && (original.AuthMethod() == config.AuthPassword || original.AuthMethod() == config.AuthConfigPassword) {
 		passwordPlaceholder = "留空保留现有密码"
 	}
-	fields := core.View{Style: core.Style{Padding: core.Edges{Top: 2, Right: 24, Bottom: 4, Left: 24}, Gap: 12}, Children: []core.Node{
-		hostField("连接名称", &label, true),
-		hostRow(core.View{Style: fill, Children: []core.Node{hostField("主机或 IP 地址", &host, false)}}, core.View{Style: core.Style{Width: core.Pt(88)}, Children: []core.Node{hostField("端口", &port, false)}}),
-		hostField("用户名（可留空）", &user, false),
-		hostRow(hostSelect(cx, "协议", protocol, []base.SelectItem{{Value: config.ProtocolSSH, Title: "SSH"}}, invalidateTest), colorField(cx, "标签颜色", color)),
-		hostSelect(cx, "认证方式", method, []base.SelectItem{
-			{Value: config.AuthInteractive, Title: authLabel(config.AuthInteractive)},
-			{Value: config.AuthKey, Title: authLabel(config.AuthKey)},
-			{Value: config.AuthPassword, Title: authLabel(config.AuthPassword), Disabled: !auth.Available},
-			{Value: config.AuthConfigPassword, Title: authLabel(config.AuthConfigPassword)},
-		}, forgetDraft),
-		core.Dynamic(func(*core.Scope) core.Node {
-			switch method.Get() {
-			case config.AuthKey:
-				return identityField(cx, identity, func(v string) {
-					identity.Set(v)
-					invalidateTest()
-				}, report, inputKey)
-			case config.AuthPassword:
-				return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
-					text("SSH 密码", 13),
-					hostPasswordInput(cx, "SSH 密码", passwordPlaceholder, password.Get, func(v string) {
-						password.Set(v)
+	fields := core.View{Style: core.Style{Padding: core.All(20), Gap: 16}, Children: []core.Node{
+		hostEditorSection(cx, "标识", hostRow(
+			core.View{Style: fill, Children: []core.Node{hostField("连接名称", "例如：开发服务器", &label, true)}},
+			colorField(cx, "标签颜色", color))),
+		hostEditorSection(cx, "连接", hostRow(
+			hostSelect(cx, "协议", protocol, []base.SelectItem{{Value: config.ProtocolSSH, Title: "SSH"}}, invalidateTest),
+			core.View{Style: fill, Children: []core.Node{hostField("主机或 IP 地址", "域名或 IP 地址", &host, false)}},
+			core.View{Style: core.Style{Width: core.Pt(70)}, Children: []core.Node{hostField("端口", "22", &port, false)}})),
+		hostEditorSection(cx, "登录", hostRow(
+			core.View{Style: fill, Children: []core.Node{hostField("用户名（可留空）", "默认 SSH 用户", &user, false)}},
+			hostSelect(cx, "认证方式", method, []base.SelectItem{
+				{Value: config.AuthInteractive, Title: authLabel(config.AuthInteractive)},
+				{Value: config.AuthKey, Title: authLabel(config.AuthKey)},
+				{Value: config.AuthPassword, Title: authLabel(config.AuthPassword), Disabled: !auth.Available},
+				{Value: config.AuthConfigPassword, Title: authLabel(config.AuthConfigPassword)},
+			}, forgetDraft)),
+			core.Dynamic(func(*core.Scope) core.Node {
+				switch method.Get() {
+				case config.AuthKey:
+					return identityField(cx, identity, func(v string) {
+						identity.Set(v)
 						invalidateTest()
-					}, inputKey),
-				}}
-			case config.AuthConfigPassword:
-				return core.View{TestID: "encrypted-password-fields", Style: core.Style{Gap: 8}, Children: []core.Node{
-					text("SSH 密码", 13),
-					hostPasswordInput(cx, "SSH 密码", passwordPlaceholder, password.Get, func(v string) {
-						password.Set(v)
-						invalidateTest()
-					}, inputKey),
-				}}
-			default:
-				return core.View{}
+					}, report, inputKey)
+				case config.AuthPassword:
+					return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
+						text("SSH 密码"),
+						hostPasswordInput(cx, "SSH 密码", passwordPlaceholder, password.Get, func(v string) {
+							password.Set(v)
+							invalidateTest()
+						}, inputKey),
+					}}
+				case config.AuthConfigPassword:
+					return core.View{TestID: "encrypted-password-fields", Style: core.Style{Gap: 8}, Children: []core.Node{
+						text("SSH 密码"),
+						hostPasswordInput(cx, "SSH 密码", passwordPlaceholder, password.Get, func(v string) {
+							password.Set(v)
+							invalidateTest()
+						}, inputKey),
+					}}
+				default:
+					return core.View{}
+				}
+			})),
+		hostEditorSection(cx, "验证", hostRow(testHostButton(cx, testing, runTest), core.Text{ContentFunc: func() string {
+			if tested.Get() {
+				return "连接测试通过，可以保存。"
 			}
-		}),
+			return "保存前请先测试连接。"
+		}, StyleFunc: paint(cx, mutedStyle)})),
 	}}
-	return core.View{Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{
-		core.View{Style: core.Style{Padding: core.Edges{Top: 18, Right: 24, Bottom: 12, Left: 24}}, Children: []core.Node{hostHeading(cx, title)}},
-		core.Scroll{Style: core.Style{FlexShrink: 1, MinHeight: core.Pt(0)}, Children: []core.Node{fields}},
-		core.View{Style: core.Style{Padding: core.Symmetric(12, 24), Gap: 8}, Children: []core.Node{
-			core.Show{When: func() bool { return message.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{TestID: "host-editor-message", Role: core.RoleStatus, LiveRegion: core.LiveRegionAssertive, ContentFunc: message.Get,
-					Style: core.Style{FontSize: 13, Padding: core.All(8)}, StyleFunc: paint(cx, func(p palette) core.Style {
-						return core.Style{Color: p.ink, Background: p.control, CornerRadius: cx.Theme().Radius}
-					})}
-			}},
+	return core.View{Style: fill, Children: []core.Node{
+		hostEditorHeader(cx, title),
+		core.Scroll{Style: fill, Children: []core.Node{fields}},
+		core.View{Style: core.Style{Padding: core.Symmetric(12, 24), Gap: 8}, StyleFunc: paint(cx, func(p palette) core.Style {
+			return core.Style{Borders: core.Edges{Top: 1}, BorderColor: p.border}
+		}), Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
 				core.Show{When: func() bool { return i >= 0 }, Then: func(sc *core.Scope) core.Node { return w.deleteHostButton(sc, original, report, done) }},
 				spacer(),
 				button("取消", cancel),
-				testHostButton(cx, testing, runTest),
 				saveHostButton(cx, func() bool { return !tested.Get() || testing() }, save),
 			}},
 		}},
-		diagnostic.node(),
+		diagnostic.node(), messages.node(),
 	}}
 }
 
@@ -327,7 +329,8 @@ type portIntError struct{}
 
 func (portIntError) Error() string { return "端口必须是整数" }
 
-func testHostButton(cx *core.Scope, testing func() bool, press func()) core.Node {
+func testHostButton(cx *core.Scope, testing func() bool, press func(*core.Point)) core.Node {
+	var trigger core.Ref
 	label := func() string {
 		if testing() {
 			return "测试中…"
@@ -338,7 +341,18 @@ func testHostButton(cx *core.Scope, testing func() bool, press func()) core.Node
 		TestID:    "test-host",
 		LabelFunc: label,
 		Disabled:  testing,
-		OnPress:   func(core.PressEvent) { press() },
+		Ref:       &trigger,
+		OnPress: func(e core.PressEvent) {
+			if !e.Keyboard {
+				press(&e.PagePosition)
+				return
+			}
+			if b, ok := trigger.Bounds(); ok {
+				press(&core.Point{X: b.Origin.X + b.Size.Width/2, Y: b.Origin.Y + b.Size.Height/2})
+			} else {
+				press(nil)
+			}
+		},
 		Style: core.Style{
 			Padding: core.Symmetric(7, 14), MinHeight: core.Pt(34), JustifyContent: core.JustifyCenter,
 		},
@@ -347,14 +361,13 @@ func testHostButton(cx *core.Scope, testing func() bool, press func()) core.Node
 				Background:   p.control,
 				Hover:        &core.Style{Background: p.selected},
 				Active:       &core.Style{Background: activeFill(cx)},
-				FocusVisible: ui.FocusRing(cx, -1),
+				FocusVisible: focusRing(p),
 				Disabled:     &core.Style{Opacity: core.Alpha(0.5)},
 			}
 		}),
 		Children: []core.Node{
 			core.Text{
 				ContentFunc: label,
-				Style:       core.Style{FontSize: 14},
 				StyleFunc:   paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} }),
 			},
 		},
@@ -371,14 +384,11 @@ func saveHostButton(cx *core.Scope, disabled func() bool, press func()) core.Nod
 		Style: core.Style{
 			Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 			Gap: 6, Padding: core.Symmetric(8, 14), MinHeight: core.Pt(34),
-			CornerRadius: appCornerRadius, Background: appAccent,
-			Hover:        &core.Style{Background: appAccentHover},
-			Active:       &core.Style{Background: appAccentPressed},
-			FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: 1, OutlineColor: appAccent},
-			Disabled:     &core.Style{Opacity: core.Alpha(0.45)},
+			Disabled: &core.Style{Opacity: core.Alpha(.55)},
 		},
+		StyleFunc: primaryControlStyle(cx),
 		Children: []core.Node{
-			core.Text{Content: label, Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, Color: appAccentInk}},
+			core.Text{Content: label, Style: core.Style{FontWeight: core.FontWeightSemibold}, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.accentInk} })},
 		},
 	}
 }
@@ -406,7 +416,7 @@ func identityField(cx *core.Scope, identity *core.Signal[string], onChange func(
 		})
 	}
 	return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
-		text("私钥路径", 13), hostRow(hostInput(cx, "私钥路径", identity.Get, onChange, inputKey), button("选取文件…", pick)),
+		text("私钥路径"), hostRow(hostInput(cx, "私钥路径", identity.Get, onChange, inputKey), button("选取文件…", pick)),
 	}}
 }
 
@@ -433,10 +443,10 @@ func hostInput(cx *core.Scope, label string, value func() string, change, inputK
 
 func hostInputStyle(cx *core.Scope, in core.Input) core.Node {
 	in.NoAutoCorrect, in.AutoComplete = true, core.AutoCompleteOff
-	in.Style = core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(36), FontSize: 14, Padding: core.Symmetric(7, 10)}
+	in.Style = core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(36), Padding: core.Symmetric(7, 10)}
 	in.StyleFunc = paint(cx, func(p palette) core.Style {
-		return core.Style{Background: p.control, Color: p.ink, CornerRadius: cx.Theme().Radius,
-			FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: -2, OutlineColor: appAccent}}
+		return core.Style{Background: p.surface, Color: p.ink, CornerRadius: cx.Theme().Radius,
+			BorderWidth: 1, BorderColor: p.border, FocusVisible: focusRing(p)}
 	})
 	return in
 }
@@ -451,7 +461,7 @@ func hostSelect(cx *core.Scope, label string, value *core.Signal[string], items 
 		return ""
 	}
 	return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-		text(label, 13),
+		text(label),
 		base.Select{
 			Label: label, TestID: label, Items: func() []base.SelectItem { return items }, Value: func() *string {
 				v := value.Get()
@@ -466,9 +476,9 @@ func hostSelect(cx *core.Scope, label string, value *core.Signal[string], items 
 			},
 			Style: core.Style{Padding: core.Symmetric(8, 12), MinWidth: core.Pt(110)},
 			StyleFunc: roundedPaint(cx, func(p palette) core.Style {
-				return core.Style{Background: p.control, Active: &core.Style{Background: activeFill(cx)}, Hover: &core.Style{Background: p.selected}, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: appAccent}}
+				return core.Style{Background: p.control, Active: &core.Style{Background: activeFill(cx)}, Hover: &core.Style{Background: p.selected}, FocusVisible: focusRing(p)}
 			}),
-			Trigger:        hostRow(core.Text{ContentFunc: selected, Style: core.Style{FlexGrow: 1, FontSize: 14}, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })}, hint("⌄")),
+			Trigger:        hostRow(core.Text{ContentFunc: selected, Style: core.Style{FlexGrow: 1}, StyleFunc: paint(cx, func(p palette) core.Style { return core.Style{Color: p.ink} })}, hint("⌄")),
 			PopupStyle:     core.Style{Padding: core.All(4)},
 			PopupStyleFunc: roundedPaint(cx, func(p palette) core.Style { return core.Style{Background: p.control} }),
 			ItemStyle:      core.Style{Padding: core.Symmetric(8, 12)},
@@ -479,7 +489,7 @@ func hostSelect(cx *core.Scope, label string, value *core.Signal[string], items 
 				if item.Disabled {
 					return hint(item.Title + "（仅限 macOS）")
 				}
-				return text(item.Title, 14)
+				return text(item.Title)
 			},
 		},
 	}}

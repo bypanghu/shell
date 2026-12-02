@@ -45,13 +45,9 @@ func TestConfigureTerminalCursor(t *testing.T) {
 }
 
 func TestNativeTerminalTheme(t *testing.T) {
-	for _, tc := range []struct {
-		p                  config.Palette
-		cursor, cursorText string
-	}{{lightColors, lightColors.Text, lightColors.Terminal}, {darkColors, darkColors.Gold, darkColors.ActiveInk}} {
-		p := tc.p
-		got := nativeTerminalTheme(p, tc.cursor, tc.cursorText)
-		if got.Background != parseColor(p.Terminal) || got.Foreground != parseColor(p.Text) || got.Cursor != parseColor(tc.cursor) || got.CursorText != parseColor(tc.cursorText) || got.Selection != parseColor(p.TerminalSelection) {
+	for _, p := range []config.Palette{lightColors, darkColors} {
+		got := nativeTerminalTheme(p)
+		if got.Background != parseColor(p.Terminal) || got.Foreground != parseColor(p.Text) || got.Cursor != parseColor(p.Accent) || got.CursorText != parseColor(p.AccentInk) || got.Selection != parseColor(p.TerminalSelection) {
 			t.Fatalf("unexpected terminal appearance: %+v", got)
 		}
 		for i, color := range p.ANSI {
