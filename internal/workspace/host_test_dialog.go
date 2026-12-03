@@ -128,7 +128,12 @@ func (d *hostTestDialog) node() core.Node {
 						testStep(cx, 1, "TCP 握手", "test-tcp-status", func() stepState { return d.Get().tcpState }, func() string { return d.Get().tcp }),
 						testStep(cx, 2, "SSH 配置与认证", "test-ssh-status", func() stepState { return d.Get().sshState }, func() string { return d.Get().ssh }),
 					}},
+					row(spacer(), core.Show{When: func() bool { return d.Get().running },
+						Then: func(*core.Scope) core.Node { return button("取消测试", d.close) },
+						Else: func(*core.Scope) core.Node { return button("返回编辑", d.close) },
+					}),
 				}},
+				messages.node(),
 			},
 		}
 	}}
