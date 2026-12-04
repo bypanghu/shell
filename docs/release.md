@@ -2,7 +2,7 @@
 
 推送到 `main` 且构建成功后，GitHub Release 会列出各平台的安装文件及同名的 `.sha256` 文件，不再用 ZIP 包裹应用。当前工作流按 `mygo.json` 只发布 Apple Silicon 版本：下载 `.dmg` 和 `.dmg.sha256` 到同一目录，运行 `shasum -a 256 -c shell-<版本>-macos-arm64.dmg.sha256`（替换实际版本号），看到 `OK` 后打开 DMG 安装。
 
-## 首次配置签名与公证
+## Developer ID 签名与 Apple 公证（可选）
 
 需要有效的 Apple Developer Program 会员资格。GitHub 仓库 **Settings → Environments** 中创建 `macos-release`，把 Deployment branches and tags 限制为分支 `main`，并保护 `main`。以下内容全部放在该环境的 **Environment secrets**，不要提交到 Git、写入日志或放入普通 CI 环境。
 

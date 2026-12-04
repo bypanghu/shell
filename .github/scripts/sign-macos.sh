@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Run only in the main-branch release environment on a hosted macOS runner.
 set -euo pipefail
-: "${MACOS_CERTIFICATE_P12_BASE64:?Missing signing certificate}" "${MACOS_CERTIFICATE_PASSWORD:?Missing certificate password}"
-: "${NOTARY_KEY_P8:?Missing App Store Connect private key}" "${NSGO_NOTARY_KEY_ID:?Missing key ID}" "${NSGO_NOTARY_ISSUER:?Missing issuer ID}"
+for secret in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD NOTARY_KEY_P8 NSGO_NOTARY_KEY_ID NSGO_NOTARY_ISSUER; do
+  if [[ -z "${!secret:-}" ]]; then
+    printf '::warning::Missing %s; skipping Developer ID signing and Apple notarization.\n' "$secret"
+    exit 0
+  fi
+done
 
 umask 077
 work=$(mktemp -d "$RUNNER_TEMP/macos-sign.XXXXXX")
@@ -38,3 +42,4 @@ xcrun notarytool store-credentials shell-release --keychain "$keychain" \
 jq --arg kc "$keychain" '.macos.notarize = {keychainProfile:"shell-release", keychain:$kc}' mygo.json > "$work/mygo.json"
 cp "$work/mygo.json" mygo.json
 go tool mygo build -platform darwin/arm64 -sign "$identity"
+printf 'notarized=true\n' >> "$GITHUB_OUTPUT"
