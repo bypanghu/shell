@@ -14,6 +14,15 @@ go tool mygo build -platform darwin/arm64 -skip-dmg
 open dist/darwin-arm64/shell.app
 ```
 
+## 应用在 macos 上不允许打开
+
+ macOS 的 Gatekeeper（应用安全验证） 拦截，通常是因为软件未经过 Apple 公证，或者没有有效的开发者签名。，本 app build 没有开发者签名，所以需要自行在macos的原生命令行中执行下面命令，跳过命令校验
+
+```sh
+# 终端解除隔离属性
+sudo xattr -rd com.apple.quarantine /Applications/shell.app
+```
+
 ## 发布与检查更新
 
 推送分支或提交 Pull Request 时，GitHub Actions 会运行测试并构建 macOS Apple Silicon 应用。只有推送到 `main` 且构建成功时，才会把可直接打开的 `.dmg` 安装包和对应的 `.dmg.sha256` 校验文件分别发布到 [GitHub Releases](https://github.com/bypanghu/shell/releases)。版本标签形如 `v0.1.42`，末位是工作流运行编号，不必手动打 tag。应用内版本与 Release 使用同一个版本号。PR 与普通分支仅做 ad hoc 签名；`main` 在[签名配置](docs/release.md)齐全时使用 Developer ID 签名并提交 Apple 公证，否则发布 ad hoc 签名版本。Release 说明会标明公证状态。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需配置个人令牌；仓库或组织策略需允许发布任务使用 `contents: write` 权限。

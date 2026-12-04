@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"image"
-	"math"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -10,50 +9,29 @@ import (
 type shotTool string
 
 const (
-	shotCrop  shotTool = "裁切"
-	shotPen   shotTool = "画笔"
-	shotLine  shotTool = "直线"
-	shotArrow shotTool = "箭头"
-	shotBox   shotTool = "方框"
-	shotText  shotTool = "文字"
-	shotBlur  shotTool = "模糊"
-	shotCover shotTool = "遮盖"
+	shotSelect shotTool = "选择"
+	shotCrop   shotTool = "裁切"
+	shotPen    shotTool = "画笔"
+	shotLine   shotTool = "直线"
+	shotArrow  shotTool = "箭头"
+	shotBox    shotTool = "方框"
+	shotText   shotTool = "文字"
+	shotBlur   shotTool = "模糊"
+	shotCover  shotTool = "遮盖"
 )
 
-// Edits, including crops, stay in the original image's pixel space.
-// Undo only moves the history cursor; a crop doesn't rewrite earlier marks.
+// Annotations stay in the original image's pixel space, including across crops.
 type shotEdit struct {
+	id       int
 	tool     shotTool
 	from, to image.Point
 	color    ui.Color
 	width    float32
 	points   []image.Point
 	text     string
-	blur     *image.RGBA
 }
 
 func (m shotEdit) rect() image.Rectangle { return image.Rectangle{Min: m.from, Max: m.to}.Canon() }
-
-type shotDocument struct {
-	original *image.RGBA
-	history  []shotEdit
-	cursor   int
-}
-
-func (s *shotDocument) bounds() image.Rectangle {
-	for i := s.cursor - 1; i >= 0; i-- {
-		if m := s.history[i]; m.tool == shotCrop {
-			return m.rect()
-		}
-	}
-	return s.original.Bounds()
-}
-
-func (s *shotDocument) commit(m shotEdit) {
-	clear(s.history[s.cursor:])
-	s.history = append(s.history[:s.cursor], m)
-	s.cursor++
-}
 
 type shotViewport struct {
 	bounds           image.Rectangle
@@ -94,63 +72,75 @@ func (v shotViewport) point(p image.Point) [2]float32 {
 // on a worker while the preview continues drawing or the window resizes.
 type shotBitmaps struct {
 	original *ui.Bitmap
-	blur     map[*image.RGBA]*ui.Bitmap
+	blur     map[int]shotBlurBitmap
 }
 
-func (b *shotBitmaps) apply(m shotEdit) {
-	if m.blur == nil {
-		return
-	}
-	if b.blur == nil {
-		b.blur = map[*image.RGBA]*ui.Bitmap{}
-	}
-	b.blur[m.blur] = ui.NewBitmap(m.blur)
+type shotBlurBitmap struct {
+	patch  shotBlurPatch
+	bitmap *ui.Bitmap
 }
 
 func (s *shotDocument) bitmaps() shotBitmaps {
 	b := shotBitmaps{original: ui.NewBitmap(s.original)}
-	for _, m := range s.history[:s.cursor] {
-		b.apply(m)
-	}
+	b.updateBlurs(s.blurs)
 	return b
 }
 
-func (s *shotDocument) draw(p *ui.Painter, v shotViewport, draft *shotEdit, bitmaps shotBitmaps) {
+func (b *shotBitmaps) updateBlurs(blurs map[int]shotBlurPatch) {
+	var next map[int]shotBlurBitmap
+	if len(blurs) > 0 {
+		next = make(map[int]shotBlurBitmap, len(blurs))
+	}
+	for id, patch := range blurs {
+		cached := b.blur[id]
+		if cached.patch != patch {
+			cached = shotBlurBitmap{patch: patch, bitmap: ui.NewBitmap(patch.pixels)}
+		}
+		next[id] = cached
+	}
+	b.blur = next
+}
+
+func (s *shotDocument) draw(p *ui.Painter, v shotViewport, draft, moved *shotEdit, bitmaps shotBitmaps) {
 	frame := v.rect(v.bounds)
 	p.Clip(frame, 0, func() {
-		p.ImageRegion(bitmaps.original, shotRect(v.bounds.Sub(s.original.Bounds().Min)), frame, ui.ImageOptions{})
-		for _, m := range s.history[:s.cursor] {
-			m.draw(p, v, bitmaps.blur[m.blur])
-		}
+		s.drawLayers(p, v, s.current().layers, moved, bitmaps)
 		if draft == nil {
 			return
 		}
 		switch draft.tool {
 		case shotCrop, shotBlur:
-			r := draft.rect()
-			shade := ui.Color{A: 107}
-			if draft.tool == shotCrop {
-				// Four non-overlapping strips leave the retained rectangle clear.
-				b := v.bounds
-				for _, strip := range []image.Rectangle{image.Rect(b.Min.X, b.Min.Y, b.Max.X, r.Min.Y), image.Rect(b.Min.X, r.Max.Y, b.Max.X, b.Max.Y), image.Rect(b.Min.X, r.Min.Y, r.Min.X, r.Max.Y), image.Rect(r.Max.X, r.Min.Y, b.Max.X, r.Max.Y)} {
-					if !strip.Empty() {
-						p.Fill(v.rect(strip), shade, 0)
-					}
-				}
-			} else {
-				p.Fill(v.rect(r), shade, 0)
+			r := v.rect(draft.rect())
+			if draft.tool == shotBlur {
+				p.Fill(r, ui.Color{A: 107}, 0)
 			}
-			p.Stroke(v.rect(r), ui.RGB(0, 0, 0), 0, 3)
-			p.Stroke(v.rect(r), ui.RGB(255, 255, 255), 0, 1)
+			p.Stroke(r, ui.RGB(0, 0, 0), 0, 3)
+			p.Stroke(r, ui.RGB(255, 255, 255), 0, 1)
 		default:
-			draft.draw(p, v, nil)
+			draft.draw(p, v)
 		}
 	})
 }
 
+func (s *shotDocument) drawLayers(p *ui.Painter, v shotViewport, layers []*shotEdit, moved *shotEdit, bitmaps shotBitmaps) {
+	p.ImageRegion(bitmaps.original, shotRect(v.bounds.Sub(s.original.Bounds().Min)), v.rect(v.bounds), ui.ImageOptions{})
+	for _, m := range layers {
+		if moved != nil && moved.id == m.id {
+			m = moved
+		}
+		if m.tool == shotBlur {
+			if blur := bitmaps.blur[m.id]; blur.bitmap != nil {
+				p.ImageRegion(blur.bitmap, ui.Rect{}, v.rect(blur.patch.region), ui.ImageOptions{})
+			}
+		} else {
+			m.draw(p, v)
+		}
+	}
+}
+
 func (m shotEdit) font(scale float32) ui.Font { return ui.Font{Size: m.width * scale, Weight: 600} }
 
-func (m shotEdit) draw(p *ui.Painter, v shotViewport, blur *ui.Bitmap) {
+func (m shotEdit) draw(p *ui.Painter, v shotViewport) {
 	width := m.width * v.scale
 	from, to := v.point(m.from), v.point(m.to)
 	switch m.tool {
@@ -164,10 +154,8 @@ func (m shotEdit) draw(p *ui.Painter, v shotViewport, blur *ui.Bitmap) {
 	case shotLine, shotArrow:
 		p.StrokePolyline([][2]float32{from, to}, width, m.color)
 		if m.tool == shotArrow && m.to != m.from {
-			dx, dy := to[0]-from[0], to[1]-from[1]
-			ratio := min(.5, 4*width/float32(math.Hypot(float64(dx), float64(dy))))
-			dx, dy = dx*ratio, dy*ratio
-			p.StrokePolyline([][2]float32{{to[0] - dx + dy*.55, to[1] - dy - dx*.55}, to, {to[0] - dx - dy*.55, to[1] - dy + dx*.55}}, width, m.color)
+			left, right := shotArrowHead(from, to, width)
+			p.StrokePolyline([][2]float32{left, to, right}, width, m.color)
 		}
 	case shotBox:
 		p.Stroke(v.rect(m.rect()), m.color, 0, width)
@@ -175,7 +163,5 @@ func (m shotEdit) draw(p *ui.Painter, v shotViewport, blur *ui.Bitmap) {
 		p.TextLayout(ui.ShapeText(m.text, m.font(v.scale), 0), from[0], from[1], m.color)
 	case shotCover:
 		p.Fill(v.rect(m.rect()), ui.RGB(0, 0, 0), 0)
-	case shotBlur:
-		p.ImageRegion(blur, ui.Rect{}, v.rect(m.rect()), ui.ImageOptions{})
 	}
 }

@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"fmt"
+
 	"cyros.com/shell/internal/config"
 	"github.com/egoist/mygo/ui"
 )
@@ -77,5 +79,33 @@ func (w *workspace) screenshotPreferences(c *ui.Context, draft config.Screenshot
 		if err := draft.Validate(); err != nil {
 			ui.Text(c, err.Error()).Key("screenshot-shortcut-problem").TextColor(theme.Danger)
 		}
+	})
+}
+
+func screenshotOutputPreferences(c *ui.Context, draft *config.ScreenshotOutput) {
+	prefGroup(c, "PNG 输出", func() {
+		preferenceHint(c, "复制和保存均使用这些设置，不改变编辑画布。")
+		ui.Column(c).Gap(2).Children(func() {
+			screenshotOutputSlider(c, "图片压缩比例（宽高）", "%d%%", &draft.ScalePercent, config.MinScreenshotScalePercent, config.MaxScreenshotScalePercent)
+			preferenceHint(c, "100% 保留原始尺寸；降低比例会缩小宽高，通常也会减小文件。")
+		})
+		ui.Column(c).Gap(2).Children(func() {
+			screenshotOutputSlider(c, "圆角半径（px）", "%d px", &draft.CornerRadius, 0, config.MaxScreenshotCornerRadius)
+			preferenceHint(c, "按输出图像的像素计算。0 为直角；圆角外侧透明。")
+		})
+	})
+}
+
+func screenshotOutputSlider(c *ui.Context, label, format string, value *int, lo, hi int) {
+	ui.Row(c).AlignItems(ui.Center).MinHeight(32).Gap(8).Children(func() {
+		ui.Text(c, label)
+		ui.Spacer(c)
+		n := float64(*value)
+		if ui.Slider(c.Key(label), &n, float64(lo), float64(hi)).Step(1).Width(144).Label(label).Changed() {
+			*value = int(n)
+		}
+		ui.Column(c).Width(52).AlignItems(ui.End).Children(func() {
+			ui.Text(c, fmt.Sprintf(format, *value)).TextColor(c.Theme().TextMuted)
+		})
 	})
 }

@@ -25,6 +25,7 @@ type preferences struct {
 	copyOnSelect, rightClickPaste, lineNumbers, cursorBlink bool
 	cursorStyle                                             string
 	screenshots                                             config.ScreenshotShortcuts
+	screenshotOutput                                        config.ScreenshotOutput
 }
 
 type settingsState struct {
@@ -41,7 +42,7 @@ func preferencesFrom(s config.Settings) preferences {
 	return preferences{
 		appearance: s.Appearance, accent: s.Accent, font: s.Font, size: strconv.Itoa(s.Size), localShell: s.LocalShell,
 		copyOnSelect: s.CopyOnSelect, rightClickPaste: s.RightClickPaste, lineNumbers: s.LineNumbers,
-		cursorBlink: s.CursorBlink, cursorStyle: s.CursorStyle, screenshots: s.Screenshots,
+		cursorBlink: s.CursorBlink, cursorStyle: s.CursorStyle, screenshots: s.Screenshots, screenshotOutput: s.ScreenshotOutput,
 	}
 }
 
@@ -56,11 +57,15 @@ func (v preferences) applyTo(s config.Settings) (config.Settings, error) {
 	if err := shortcuts.Validate(); err != nil {
 		return s, err
 	}
+	if err := v.screenshotOutput.Validate(); err != nil {
+		return s, err
+	}
 	s.Appearance, s.Accent, s.Font, s.Size = v.appearance, v.accent, v.font, n
 	s.LocalShell = v.localShell
 	s.CopyOnSelect, s.RightClickPaste, s.LineNumbers = v.copyOnSelect, v.rightClickPaste, v.lineNumbers
 	s.CursorBlink, s.CursorStyle = v.cursorBlink, v.cursorStyle
 	s.Screenshots = shortcuts
+	s.ScreenshotOutput = v.screenshotOutput
 	return s, nil
 }
 
@@ -127,6 +132,7 @@ func (w *workspace) settingsPage(c *ui.Context) {
 						p.draft.screenshots = shortcuts
 						c.Invalidate()
 					})
+					screenshotOutputPreferences(c, &p.draft.screenshotOutput)
 				default:
 					w.generalPreferences(c)
 				}

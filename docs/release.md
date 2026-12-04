@@ -14,7 +14,12 @@
 | `NSGO_NOTARY_KEY_ID` | 该 API 密钥的 Key ID。 |
 | `NSGO_NOTARY_ISSUER` | 团队 API 密钥页面的 Issuer ID（不是 Apple Team ID）。 |
 
-PR 和非 `main` 分支使用 `ci` 环境，不需要密钥，产物仅作 ad hoc 构建验证。推送到 `main` 后，`.github/scripts/sign-macos.sh` 在 runner 的临时钥匙串中导入证书，调用 MyGo 签署应用与 DMG、等待 Apple 公证并装订票据；退出时清理私钥文件和钥匙串。缺少密钥、签名失败或公证未通过都会阻止发布，不会回退到 ad hoc。已发布的旧 DMG 不会因此改变。
+PR 和非 `main` 分支使用 `ci` 环境，仅做 ad hoc 构建验证，不发布。推送到 `main` 后，`.github/scripts/sign-macos.sh` 检查上述五项配置：
+
+- 任一项未设置或为空：脚本提示缺失项并正常退出。工作流改用 ad hoc 签名，跳过公证及其校验，其他检查通过后照常发布。首次打开应用时可能被 macOS 拦截。
+- 配置齐全：脚本在临时钥匙串中导入证书，调用 MyGo 签署应用与 DMG、等待 Apple 公证并装订票据，成功后输出 `notarized=true`。`cleanup` 在退出时清理私钥文件和钥匙串。工作流额外运行 `stapler validate` 和 `spctl --assess`。签名、公证或校验失败都会阻止发布。
+
+`release` 任务根据 `build` 的 `notarized` 输出在发布说明中标明公证状态。
 
 ## 实现与验证
 

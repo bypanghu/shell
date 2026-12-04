@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -25,6 +24,7 @@ type screenshotState struct {
 	closed           bool
 	pending          func() // cancels a capture queued while the menu dismisses
 	cancel           context.CancelFunc
+	dismissRegion    func() // tears down the active native picker on the UI thread
 	editors          map[*mygo.Window]struct{}
 }
 
@@ -89,8 +89,8 @@ func (w *workspace) takeScreenshotWithPermission(region bool, requestPermission 
 	} // a menu capture is already queued
 	ctx, cancel := context.WithCancel(context.Background())
 	w.shots.cancel = cancel
-	// Prompt as the app (not as the child process). The existing system
-	// capture picker is still needed: MyGo's CapturePage only captures app content.
+	// Prompt as the app (not as the child process). MyGo's CapturePage
+	// captures app content only, not the desktop.
 	if err := requestPermission(); err != nil {
 		cancel()
 		w.shots.cancel = nil
@@ -102,9 +102,16 @@ func (w *workspace) takeScreenshotWithPermission(region bool, requestPermission 
 	}
 	go func() {
 		defer cancel()
-		img, err := captureScreenshot(ctx, region)
+		var img *image.RGBA
+		var err error
+		if region {
+			img, err = captureScreenshotRegion(ctx, func(dismiss func()) { w.shots.dismissRegion = dismiss })
+		} else {
+			img, err = captureScreenshot(ctx)
+		}
 		mygo.RunOnMain(func() {
 			w.shots.cancel = nil
+			w.shots.dismissRegion = nil
 			if w.closed || w.shots.closed {
 				return
 			}
@@ -130,6 +137,10 @@ func (w *workspace) closeScreenshots() {
 		w.shots.cancel()
 		w.shots.cancel = nil
 	}
+	if w.shots.dismissRegion != nil {
+		w.shots.dismissRegion()
+		w.shots.dismissRegion = nil
+	}
 	w.shots.recording = ""
 	w.shots.hotKeys.unbind(w.screenshotShortcutPlatform())
 	for win := range w.shots.editors {
@@ -139,25 +150,14 @@ func (w *workspace) closeScreenshots() {
 }
 
 // Keep the unedited PNG in a private directory, never on the desktop.
-func captureScreenshot(ctx context.Context, region bool) (*image.RGBA, error) {
+func captureScreenshot(ctx context.Context) (*image.RGBA, error) {
 	dir, err := os.MkdirTemp("", "shell-capture-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "screen.png")
-	mode := "-m"
-	if region {
-		mode = "-is"
-	}
-	output, err := exec.CommandContext(ctx, "/usr/sbin/screencapture", "-x", "-t", "png", mode, path).CombinedOutput()
-	// Escape can exit with status 1 and no diagnostics or file.
-	var exit *exec.ExitError
-	if region && len(output) == 0 && (err == nil || errors.As(err, &exit) && exit.ExitCode() == 1) {
-		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
-			return nil, nil
-		}
-	}
+	output, err := exec.CommandContext(ctx, "/usr/sbin/screencapture", "-x", "-t", "png", "-m", path).CombinedOutput()
 	if err != nil {
 		if len(output) == 0 {
 			return nil, err

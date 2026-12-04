@@ -66,25 +66,27 @@ func validAppearance(value string) bool {
 }
 
 type Settings struct {
-	LocalShell      string              `json:"local_shell,omitempty"` // empty follows the user's login shell
-	Appearance      string              `json:"appearance"`
-	Accent          string              `json:"accent"` // an Accent ID
-	CopyOnSelect    bool                `json:"copy_on_select"`
-	RightClickPaste bool                `json:"right_click_paste"`
-	LineNumbers     bool                `json:"line_numbers"`
-	CursorBlink     bool                `json:"cursor_blink"`
-	CursorStyle     string              `json:"cursor_style"`
-	Screenshots     ScreenshotShortcuts `json:"screenshots"`
-	Version         int                 `json:"version"`
-	Font            string              `json:"font"`
-	Size            int                 `json:"size"`
-	Profiles        []Profile           `json:"profiles"`
+	LocalShell       string              `json:"local_shell,omitempty"` // empty follows the user's login shell
+	Appearance       string              `json:"appearance"`
+	Accent           string              `json:"accent"` // an Accent ID
+	CopyOnSelect     bool                `json:"copy_on_select"`
+	RightClickPaste  bool                `json:"right_click_paste"`
+	LineNumbers      bool                `json:"line_numbers"`
+	CursorBlink      bool                `json:"cursor_blink"`
+	CursorStyle      string              `json:"cursor_style"`
+	Screenshots      ScreenshotShortcuts `json:"screenshots"`
+	ScreenshotOutput ScreenshotOutput    `json:"screenshot_output"`
+	Version          int                 `json:"version"`
+	Font             string              `json:"font"`
+	Size             int                 `json:"size"`
+	Profiles         []Profile           `json:"profiles"`
 }
 
 func Defaults() Settings {
 	return Settings{Version: 1, Appearance: AppearanceSystem, Accent: DefaultAccent, Font: "Menlo", Size: 14, Profiles: []Profile{},
 		RightClickPaste: true, CursorBlink: true, CursorStyle: CursorBlock,
-		Screenshots: ScreenshotShortcuts{Region: DefaultScreenshotRegion, Display: DefaultScreenshotDisplay}}
+		Screenshots:      ScreenshotShortcuts{Region: DefaultScreenshotRegion, Display: DefaultScreenshotDisplay},
+		ScreenshotOutput: DefaultScreenshotOutput()}
 }
 
 var hostName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
@@ -204,6 +206,9 @@ func (s Settings) Validate() error {
 		return errors.New("不支持的光标形状")
 	}
 	if err := s.Screenshots.Validate(); err != nil {
+		return err
+	}
+	if err := s.ScreenshotOutput.Validate(); err != nil {
 		return err
 	}
 	return validateProfiles(s.Profiles)

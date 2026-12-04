@@ -11,6 +11,7 @@ var shotTools = []struct {
 	tool shotTool
 	icon *ui.SVG
 }{
+	{shotSelect, shotSelectIcon},
 	{shotCrop, screenshotIcon("M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14")},
 	{shotPen, screenshotIcon("M17 3a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5ZM15 5l4 4")},
 	{shotLine, screenshotIcon("M5 12h14")},
