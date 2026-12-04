@@ -3,9 +3,7 @@ package workspace
 import (
 	"slices"
 
-	"github.com/nsgo-dev/nsgo/base"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/egoist/mygo/ui"
 )
 
 type tabCloseMode int
@@ -33,7 +31,7 @@ func (mode tabCloseMode) matches(index, target int) bool {
 func (w *workspace) closeSession(s *session) { w.closeTabs(s, closeTarget) }
 
 func (w *workspace) closeTabs(target *session, mode tabCloseMode) {
-	all := w.sessions.GetUntracked()
+	all := w.sessions
 	i := slices.Index(all, target)
 	if i < 0 {
 		return
@@ -49,48 +47,41 @@ func (w *workspace) closeTabs(target *session, mode tabCloseMode) {
 	if len(closed) == 0 {
 		return
 	}
-	w.cx.Batch(func() {
-		w.sessions.Set(kept)
-		if slices.Contains(closed, w.active) {
-			w.active = target
-			if mode == closeTarget {
-				w.active = nil
-				if len(kept) > 0 {
-					w.active = kept[min(i, len(kept)-1)]
-				}
-			}
-			if w.page == "" {
-				w.show("")
+	w.sessions = kept
+	if slices.Contains(closed, w.active) {
+		w.active = target
+		if mode == closeTarget {
+			w.active = nil
+			if len(kept) > 0 {
+				w.active = kept[min(i, len(kept)-1)]
 			}
 		}
-	})
-	w.cx.Post(func() {
-		for _, s := range closed {
-			s.term.Close()
-		}
-	})
+	}
+	for _, s := range closed {
+		s.close()
+	}
+	w.refresh()
 }
 
-func (w *workspace) tabContextMenu(cx *core.Scope, target *session, face core.Node, menuTarget *core.Signal[*session]) core.Node {
-	return ui.ContextMenu{Trigger: face, Style: core.Style{FlexShrink: 0},
-		Open: func() bool { return menuTarget.Get() == target },
-		OnOpenChange: func(open bool, _ base.Reason) {
-			if open {
-				menuTarget.Set(target)
-			} else if menuTarget.GetUntracked() == target {
-				menuTarget.Set(nil)
-			}
-		}, Children: []core.Node{
-			ui.MenuItem{Text: "复制一个", OnSelect: func() { w.duplicateSession(target) }},
-			ui.MenuItem{Text: "复制 IP", Disabled: func() bool { return target.address() == "" }, OnSelect: func() {
-				if host := target.address(); host != "" {
-					cx.SetClipboard(host)
-				}
-			}},
-			ui.MenuSeparator{},
-			ui.MenuItem{Text: "关闭", OnSelect: func() { w.closeSession(target) }},
-			ui.MenuItem{Text: "关闭其他", Disabled: func() bool { return len(w.sessions.Get()) < 2 }, OnSelect: func() { w.closeTabs(target, closeOthers) }},
-			ui.MenuItem{Text: "关闭左侧", Disabled: func() bool { return slices.Index(w.sessions.Get(), target) <= 0 }, OnSelect: func() { w.closeTabs(target, closeLeft) }},
-			ui.MenuItem{Text: "关闭右侧", Disabled: func() bool { all := w.sessions.Get(); return slices.Index(all, target) == len(all)-1 }, OnSelect: func() { w.closeTabs(target, closeRight) }},
-		}}
+func (w *workspace) tabContextMenu(m *ui.Menu, target *session, services ui.Services) {
+	i := slices.Index(w.sessions, target)
+	if m.Item("复制一个").Disabled(i < 0).Chosen() {
+		w.duplicateSession(target)
+	}
+	if host := target.address(); m.Item("复制 IP").Disabled(i < 0 || host == "").Chosen() {
+		services.WriteClipboard(host)
+	}
+	m.Separator()
+	if m.Item("关闭").Disabled(i < 0).Chosen() {
+		w.closeSession(target)
+	}
+	if m.Item("关闭其他").Disabled(i < 0 || len(w.sessions) < 2).Chosen() {
+		w.closeTabs(target, closeOthers)
+	}
+	if m.Item("关闭左侧").Disabled(i <= 0).Chosen() {
+		w.closeTabs(target, closeLeft)
+	}
+	if m.Item("关闭右侧").Disabled(i < 0 || i == len(w.sessions)-1).Chosen() {
+		w.closeTabs(target, closeRight)
+	}
 }

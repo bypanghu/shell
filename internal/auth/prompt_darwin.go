@@ -30,8 +30,7 @@ func PromptNewPassphrase(done func([]byte, error)) error {
 
 var errPassphraseInput = errors.New("请输入 1–4096 字节的加密口令")
 
-// NSGo's development snapshots may expose input values even when masked;
-// NSSecureTextField intentionally keeps plaintext outside that view tree.
+// NSSecureTextField keeps the secret outside the workspace's view tree.
 // The callback owns the returned bytes; cancellation returns nil, nil.
 func promptSecret(title, message string, maxBytes int, lengthError error, done func([]byte, error)) error {
 	show := func() error { return showSecretSheet(title, message, maxBytes, lengthError, done) }

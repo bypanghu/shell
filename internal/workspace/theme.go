@@ -1,114 +1,93 @@
 package workspace
 
 import (
-	"time"
-
 	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
-const appCornerRadius core.Points = 6
+const (
+	appCornerRadius    = 6
+	trackCornerRadius  = 8
+	panelCornerRadius  = 10
+	dialogCornerRadius = 12
+)
 
-type palette struct {
-	ground, surface, editor, control, controlHover, controlText core.Color
-	selected, border, ink, muted, segTrack, segThumb            core.Color
-	accent, accentInk, accentHover, accentPressed, selectedInk  core.Color
+func panelSurface(c *ui.Context) ui.Color {
+	return parseColor(referencePalette(c.Theme().Dark).Panel)
 }
 
-var darkColors, lightColors = config.CurrentPalette(), config.LightPalette()
-var darkChrome, lightChrome = chromePalette(darkColors), chromePalette(lightColors)
-
-func chromePalette(reference config.Palette) palette {
-	return palette{
-		ground:   parseColor(reference.Shell),
-		surface:  parseColor(reference.Panel),
-		control:  parseColor(reference.Control),
-		selected: parseColor(reference.Selected),
-		border:   parseColor(reference.Border),
-		ink:      parseColor(reference.Text),
-		muted:    parseColor(reference.Muted),
-		accent:   parseColor(reference.Accent), accentInk: parseColor(reference.AccentInk),
-		accentHover: parseColor(reference.Hover), accentPressed: parseColor(reference.Pressed),
-		selectedInk: parseColor(reference.SelectedInk), editor: parseColor(reference.Editor),
-		controlHover: parseColor(reference.ControlHover), controlText: parseColor(reference.ControlText),
-		segTrack: parseColor(reference.SegTrack), segThumb: parseColor(reference.SegThumb),
+func applyControlFeedback(el ui.Element, t *ui.Theme, active bool) {
+	switch {
+	case active || el.Pressed():
+		el.Background(t.SurfacePressed)
+	case el.Hovered():
+		el.Background(t.SurfaceHover)
 	}
 }
 
-// Native controls and custom-painted views share each appearance's colors.
-// The theme is built for the saved accent; a changed accent is set as a new
-// theme rather than edited in place.
-func referenceTheme(accent string) *core.Theme {
-	th := core.DefaultTheme()
-	th.Radius = appCornerRadius
-	light, dark := lightColors.WithAccent(accent, false), darkColors.WithAccent(accent, true)
-	setPalette(&th.Light, light, chromePalette(light))
-	setPalette(&th.Dark, dark, chromePalette(dark))
-	return th
-}
-
-func setPalette(p *core.Palette, reference config.Palette, chrome palette) {
-	danger, success, info := parseColor(reference.Danger), parseColor(reference.Success), chrome.accent
-	terminal := parseColor(reference.Terminal)
-	p.Background, p.Surface = chrome.ground, chrome.surface
-	p.SurfaceHover, p.SurfacePressed, p.Border = chrome.controlHover, chrome.selected, chrome.border
-	p.Text, p.TextMuted = chrome.ink, chrome.muted
-	p.Accent, p.AccentText, p.AccentHover, p.AccentPressed = chrome.accent, chrome.accentInk, chrome.accentHover, chrome.accentPressed
-	p.Danger, p.Warning, p.Success = danger, parseColor(reference.Warning), success
-	p.Focus, p.Selection, p.Scrollbar = chrome.accent, parseColor(reference.TerminalSelection), chrome.muted.Faded(.35)
-	for role, color := range map[string]core.Color{
-		"inset": terminal, "raised": chrome.control, "field": chrome.control, "fieldBorder": chrome.border,
-		"line": chrome.border, "faint": chrome.muted, "accentFill": chrome.accent,
-		"light": chrome.accent, "onLight": chrome.accentInk, "track": chrome.selected, "knob": chrome.ink,
-		"code": chrome.ink, "info": info, "down": danger, "seg-thumb": chrome.segThumb,
-		"foreground": chrome.ink, "card": chrome.surface, "card-foreground": chrome.ink,
-		"popover": chrome.surface, "popover-foreground": chrome.ink,
-		"primary": chrome.accent, "primary-foreground": chrome.accentInk,
-		"secondary": chrome.control, "secondary-foreground": chrome.ink,
-		"muted": chrome.control, "muted-foreground": chrome.muted, "accent-foreground": chrome.accentInk,
-		"destructive": danger, "input": chrome.border, "ring": chrome.accent,
-		"sidebar": chrome.surface, "sidebar-foreground": chrome.ink,
-		"sidebar-primary": chrome.accent, "sidebar-primary-foreground": chrome.accentInk,
-		"sidebar-accent": chrome.selected, "sidebar-accent-foreground": chrome.selectedInk,
-		"sidebar-border": chrome.border, "sidebar-ring": chrome.accent,
-	} {
-		p.SetColor(role, color)
+func controlFill(el ui.Element, t *ui.Theme) ui.Color {
+	switch {
+	case el.Pressed():
+		return t.SurfacePressed
+	case el.Hovered():
+		return t.SurfaceHover
+	default:
+		return t.Surface
 	}
 }
 
-// paletteFor reads the accent roles from the theme, so custom-painted views
-// repaint together with the native controls when the accent changes.
-func paletteFor(cx *core.Scope) palette {
-	p, src := lightChrome, cx.Theme().Light
-	if cx.Dark() {
-		p, src = darkChrome, cx.Theme().Dark
+func referencePalette(dark bool) config.Palette {
+	if dark {
+		return config.CurrentPalette()
 	}
-	p.accent, p.accentInk, p.accentHover, p.accentPressed = src.Accent, src.AccentText, src.AccentHover, src.AccentPressed
-	return p
+	return config.LightPalette()
 }
 
-func paint(cx *core.Scope, style func(palette) core.Style) func() core.Style {
-	return func() core.Style { return style(paletteFor(cx)) }
-}
-
-func roundedPaint(cx *core.Scope, style func(palette) core.Style) func() core.Style {
-	base := paint(cx, style)
-	return func() core.Style { s := base(); s.CornerRadius = appCornerRadius; return s }
-}
-
-func activeFill(cx *core.Scope) core.Color { return paletteFor(cx).selected }
-
-func focusRing(p palette) *core.Style {
-	return &core.Style{OutlineWidth: 2, OutlineOffset: 2, OutlineColor: p.accent}
-}
-
-func controlMotion(cx *core.Scope) core.Transition {
-	if cx.Env().ReduceMotion() {
-		return core.Transition{}
+// referenceTheme translates the shared chrome palette into mygo widget roles.
+func referenceTheme(accent string, dark bool) *ui.Theme {
+	t := ui.LightTheme()
+	if dark {
+		t = ui.DarkTheme()
 	}
-	return core.Transition{Duration: 120 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionBackground | core.TransitionBorder}
+	p := referencePalette(dark).WithAccent(accent, dark)
+	t.Background, t.Surface = parseColor(p.Shell), parseColor(p.Control)
+	t.SurfaceHover, t.SurfacePressed, t.Border = parseColor(p.ControlHover), parseColor(p.Selected), parseColor(p.Border)
+	t.Text, t.TextMuted = parseColor(p.Text), parseColor(p.Muted)
+	t.Accent, t.AccentText = parseColor(p.Accent), parseColor(p.AccentInk)
+	t.AccentHover, t.AccentPressed = parseColor(p.Hover), parseColor(p.Pressed)
+	t.Danger, t.Warning, t.Success = parseColor(p.Danger), parseColor(p.Warning), parseColor(p.Success)
+	t.Focus, t.Selection, t.Scrollbar = t.Accent, parseColor(p.TerminalSelection), t.TextMuted.Alpha(.35)
+	t.Radius, t.FontSize = appCornerRadius, config.FontSize
+	return t
 }
 
-func groundStyle(p palette) core.Style  { return core.Style{Background: p.ground} }
-func surfaceStyle(p palette) core.Style { return core.Style{Background: p.surface} }
-func mutedStyle(p palette) core.Style   { return core.Style{Color: p.muted} }
+// applyTheme updates the OS-level appearance (menus and window controls).
+// mygo invalidates native UI windows when the effective appearance changes.
+func (w *workspace) applyTheme() {
+	var source mygo.ThemeSource
+	switch w.settings.Appearance {
+	case config.AppearanceLight:
+		source = mygo.ThemeLight
+	case config.AppearanceDark:
+		source = mygo.ThemeDark
+	default:
+		source = mygo.ThemeSystem
+	}
+	mygo.Theme.SetSource(source)
+}
+
+// themeFrame must precede UI construction. Read mygo's default appearance
+// before replacing the palette so system mode follows live OS changes.
+func (w *workspace) themeFrame(c *ui.Context) {
+	dark := c.Theme().Dark
+	switch w.settings.Appearance {
+	case config.AppearanceLight:
+		dark = false
+	case config.AppearanceDark:
+		dark = true
+	}
+	t := referenceTheme(w.settings.Accent, dark)
+	t.FontSize *= float32(c.Preferences().TextScale)
+	c.SetTheme(t)
+}

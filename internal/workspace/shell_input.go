@@ -7,8 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/nsgo/base"
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/egoist/mygo"
 )
 
 var (
@@ -29,12 +28,10 @@ func (w *workspace) inputTarget(id int) (*session, error) {
 	if w.page != "" || s == nil || s.term == nil || s.id != id {
 		return nil, ErrShellInputTarget
 	}
-	select {
-	case <-s.term.Done():
+	if s.exited() {
 		return nil, ErrShellInputTarget
-	default:
-		return s, nil
 	}
+	return s, nil
 }
 
 // RequestCommandInput asks before pasting into the foreground program. A nil
@@ -43,30 +40,40 @@ func (w *workspace) RequestCommandInput(sessionID int, command string, done func
 	if done == nil {
 		done = func(error) {}
 	}
+	done(w.confirmCommandInput(sessionID, command, func(s *session) (bool, error) {
+		result, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:        w.win,
+			Type:          mygo.MessageQuestion,
+			Title:         fmt.Sprintf("向 %s（#%d）输入命令？", s.name, s.id),
+			Message:       "将粘贴到当前光标处，不会清空已有输入或发送回车。请确认前台程序和命令：",
+			Detail:        command,
+			Buttons:       []string{"输入命令", "取消"},
+			DefaultButton: 1,
+			CancelButton:  1,
+		})
+		return result.Button == 0, err
+	}))
+}
+
+func (w *workspace) confirmCommandInput(sessionID int, command string, confirm func(*session) (bool, error)) error {
 	s, err := w.inputTarget(sessionID)
 	if err != nil {
-		done(err)
-		return
+		return err
 	}
 	if len(command) > 4096 || !utf8.ValidString(command) || strings.TrimSpace(command) == "" || strings.IndexFunc(command, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
-		done(ErrInvalidCommand)
-		return
+		return ErrInvalidCommand
 	}
-	const accept = "输入命令"
-	base.ShowAlertDialog(w.cx, base.AlertDialog{
-		Title:         fmt.Sprintf("向 %s（#%d）输入命令？", s.name, s.id),
-		Description:   "将粘贴到当前光标处，不会清空已有输入或发送回车。请确认前台程序和命令：\n\n" + command,
-		Actions:       []core.AlertAction{{Label: "取消", Role: core.AlertCancel}, {Label: accept}},
-		CloseOnEscape: core.ToggleOn,
-	}, func(choice string) {
-		if choice != accept {
-			done(ErrShellInputCanceled)
-			return
-		}
-		target, err := w.inputTarget(sessionID)
-		if err == nil {
-			target.term.Paste(command)
-		}
-		done(err)
-	})
+	accepted, err := confirm(s)
+	if err != nil {
+		return err
+	}
+	if !accepted {
+		return ErrShellInputCanceled
+	}
+	// A modal dialog pumps UI events. Recheck the captured tab after consent.
+	target, err := w.inputTarget(sessionID)
+	if err == nil {
+		target.term.Paste(command)
+	}
+	return err
 }

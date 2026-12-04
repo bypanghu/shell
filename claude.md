@@ -1,8 +1,8 @@
 # shell
 
-这是一个 shell 的 app，采用 nsgo 开发
+这是一个 shell 的 app，采用 MyGo 开发，使用 github.com/egoist/mygo/ui 原生组件，不使用 WebView
 
-nsgo 的 skill 是 https://nsgo.dev/llms-full.txt 需要 nsgo 可以前往这里查看
+MyGo 文档随固定版本的 Go 模块提供：查看 `go list -m -f '{{.Dir}}' github.com/egoist/mygo` 输出目录中的 `docs/ui/` 和 `docs/plugins/terminal.md`。
 
 ## 功能:
 

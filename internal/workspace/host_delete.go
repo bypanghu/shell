@@ -7,55 +7,61 @@ import (
 
 	"cyros.com/shell/internal/auth"
 	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/base"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/egoist/mygo"
 )
 
-type hostEditResult int
+const hostCredentialCleanup = "未能删除不再使用的钥匙串记录，请在钥匙串访问中手动清理。"
 
-const (
-	hostCanceled hostEditResult = iota
-	hostSaved
-	hostDeleted
-)
+func (w *workspace) confirmHostDelete(d *hostEditor) {
+	win, label := w.win, d.original.Label
+	w.hostNative(func() func() {
+		result, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: win, Type: mygo.MessageWarning,
+			Title:   fmt.Sprintf("删除主机「%s」？", label),
+			Message: "将移除此连接及其保存的密码。不会断开已打开的会话，也不会修改远端服务器。",
+			Buttons: []string{"删除", "取消"}, DefaultButton: 1, CancelButton: 1})
+		return func() {
+			if w.profilesUI.editor != d {
+				return
+			}
+			if err != nil {
+				d.message = "无法打开删除确认：" + err.Error()
+				return
+			}
+			if result.Button == 0 {
+				w.deleteHost(d)
+			}
+		}
+	})
+}
 
-func (w *workspace) deleteHostButton(cx *core.Scope, original config.Profile, report func(string), done func(hostEditResult)) core.Node {
-	return ui.Button{Text: "删除主机", Variant: ui.ButtonDanger, TestID: "delete-host", OnPress: func() {
-		base.ShowAlertDialog(cx, base.AlertDialog{
-			Title:         fmt.Sprintf("删除主机「%s」？", original.Label),
-			Description:   "将移除此连接及其保存的密码。不会断开已打开的会话，也不会修改远端服务器。",
-			Actions:       []core.AlertAction{{Label: "取消", Role: core.AlertCancel}, {Label: "删除", Role: core.AlertDestructive}},
-			CloseOnEscape: core.ToggleOn,
-		}, func(choice string) {
-			if choice != "删除" {
-				return
-			}
-			s := w.settings
-			i := slices.Index(s.Profiles, original)
-			if i < 0 {
-				report("主机配置已更改，请重新打开编辑窗口。")
-				return
-			}
-			s.Profiles = slices.Delete(slices.Clone(s.Profiles), i, i+1)
-			if err := w.saveSettings(s); err != nil {
-				report(err.Error())
-				return
-			}
-			var cleanupFailed bool
-			if original.CredentialID != "" && !slices.ContainsFunc(s.Profiles, func(p config.Profile) bool {
-				return p.CredentialID == original.CredentialID && p.SameEndpoint(original)
-			}) {
-				if err := auth.DeletePassword(original); err != nil && !errors.Is(err, auth.ErrMissing) {
-					cleanupFailed = true
-				}
-			}
-			if cleanupFailed {
-				w.messages.warning("host-delete-message", "连接已删除，但未能清理钥匙串密码，请在钥匙串访问中手动清理。")
-			} else {
-				w.messages.success("host-delete-message", "已删除连接")
-			}
-			done(hostDeleted)
-		})
-	}}
+func (w *workspace) deleteHost(d *hostEditor) {
+	if d.index < 0 || !w.hostEditorCurrent(d) {
+		d.message = "主机配置已更改，请重新打开编辑窗口。"
+		return
+	}
+	next := w.settings
+	next.Profiles = slices.Delete(slices.Clone(next.Profiles), d.index, d.index+1)
+	if err := w.saveSettings(next); err != nil {
+		d.message = err.Error()
+		return
+	}
+	if w.profilesUI.untrusted != nil && *w.profilesUI.untrusted == d.original {
+		w.profilesUI.untrusted = nil
+	}
+	message := "已删除连接。"
+	if cleanupHostPassword(d.original, next.Profiles) {
+		message += hostCredentialCleanup
+	}
+	w.closeHostEditor(d, true)
+	w.notify(message)
+}
+
+func cleanupHostPassword(p config.Profile, remaining []config.Profile) (failed bool) {
+	if p.CredentialID == "" || slices.ContainsFunc(remaining, func(other config.Profile) bool {
+		return other.CredentialID == p.CredentialID && other.SameEndpoint(p)
+	}) {
+		return false
+	}
+	err := auth.DeletePassword(p)
+	return err != nil && !errors.Is(err, auth.ErrMissing)
 }

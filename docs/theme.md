@@ -1,6 +1,6 @@
 # Magpie 主题与交互规范
 
-Shell 使用中性灰分隔窗口、面板和控件。**靛蓝表示主要操作和键盘焦点，不表示当前页**：顶栏以抬起的面板色标明当前页面，会话标签用中性灰底标明当前终端，两者都保留正文颜色。系统外观与手动选择「浅色／深色」共用同一套色板。
+Shell 使用中性灰分隔窗口、面板和控件。**靛蓝表示主要操作和键盘焦点，不表示当前页**：顶栏以抬起的面板色标明当前页面，当前会话标签在浅色轨道上使用白底，在深色轨道上使用抬亮的灰底，两者都保留正文颜色。系统外观与手动选择「浅色／深色」共用同一套色板。
 
 ## 原生界面的颜色角色
 
@@ -24,8 +24,17 @@ Shell 使用中性灰分隔窗口、面板和控件。**靛蓝表示主要操作
 ## 交互约定
 
 - **焦点与选中分开。** 键盘焦点用宽 2pt、距控件边缘 2pt 的实线外环；不用发光阴影替代。选中的分段在获得焦点时仍保留滑块底色。
-- **设置分类共用一个滑块。** 鼠标或方向键切换「通用」与「终端行为」时，滑块随 `base.Tabs` 的原生弹簧动画移动，并适配标签宽度。实现见 `internal/workspace/settings.go` 的 `preferenceSections`；浅色和深色滑块由 `internal/workspace/theme.go` 的 `setPalette` 配色。`app_test.go` 的 `TestWorkspace` 验证两个分类可以往返切换，不检查动画帧。
+- **设置分类共用一个滑块。** 鼠标或方向键可在「通用」「终端行为」「截图」之间切换。`internal/workspace/settings.go` 中的 `preferenceSections` 使用 mygo `ui.TabsBase`，滑块以 `Element.Spring` 移动，并适配标签宽度；在系统开启「减少动态效果」时直接切换。浅色和深色滑块来自 `internal/config/theme.go` 的 `SegThumb`。
 - **减少口号和副标题。** 用「编辑 SSH 连接」等任务名作标题。仅在需要说明格式、限制或操作后果时补充文字。界面用系统字体，终端继续使用用户选择的等宽字体。
 - **主机表单使用居中弹窗。** [新建和编辑 SSH 主机](hosts.md) 共用 `zoomDialog`；删除需要再次确认。不在列表中展开表单。打开时移入焦点，关闭后还给触发按钮。
 - **反馈使用 `message`。** 保存、导入、连接失败等结果使用浮层消息，不挤动终端。错误同时说明原因或下一步，不只用颜色传达状态。
 - **动效不打断输入。** 页面使用短淡入淡出，主机弹窗从触发位置展开，按钮提供按压与加载反馈。系统开启「减少动态效果」时保留状态变化，不让终端内容位移或缩放。
+
+## 设置页实现（mygo/ui）
+
+- `internal/workspace/theme.go`：`applyTheme` 在启动和外观保存后设置原生窗口/菜单外观，`themeFrame` 按每帧有效的浅色或深色和已保存的强调色为工作区应用 `referenceTheme`。`appCornerRadius`（6）、`trackCornerRadius`（8）、`panelCornerRadius`（10）、`dialogCornerRadius`（12）与 `panelSurface` 统一所有页面卡片、分段轨道、下拉弹层与弹窗的圆角层级和面板底色。默认主题沿用上述 Magpie 色板。
+- `internal/workspace/settings.go`：`beginSettings` 创建仅包含偏好值的草稿，`settingsPage` 显示分类及保存和还原操作；`applySettingsDraft` 校验 8–72 pt 字号与截图组合键、把草稿合并到最新设置（不覆盖 SSH 主机列表），保存成功后才应用。`endSettings` 取消更新检查和快捷键录制，丢弃未保存的草稿。
+- 字体搜索与外观选择在 `generalPreferences`；强调色圆形选项在 `internal/workspace/accent_preferences.go` 的 `accentPreferences`。`internal/workspace/terminal_preferences.go` 的 `terminalPreferences` 提供本地 Shell、剪贴板、行号及光标设置。本地 Shell 仅影响新建会话；字体字号仅影响终端内容。截图快捷键录制见 `internal/workspace/screenshot_preferences.go`。
+- `internal/workspace/update_preferences.go` 的 `updatePanel` 使用 `mygo.App.Version` 显示当前版本，异步查看 GitHub 正式发布，失败可以重试；有新版本或当前为开发构建时可在默认浏览器打开发布页。不下载或安装更新。
+
+回归测试：`internal/config/theme_test.go` 和 `internal/config/shortcut_test.go` 覆盖色板与截图组合键；`internal/workspace/update_preferences_test.go` 中的 `TestUpdatePanelRetryAndOpenRelease` 用 mygo 无窗口测试器验证检查中状态、失败重试和链接目标，`TestUpdatePanelIgnoresCompletionAfterReset` 验证离开分类后忽略迟到的更新结果。

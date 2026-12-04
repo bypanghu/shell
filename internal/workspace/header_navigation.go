@@ -3,52 +3,44 @@ package workspace
 import (
 	"time"
 
-	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/base"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/egoist/mygo/ui"
 )
 
-func (w *workspace) headerNavigation(cx *core.Scope) core.Node {
-	const height = 30
-	var home, hosts core.Ref
-	current := func() *core.Ref {
-		w.revision.Get()
-		switch w.page {
-		case "":
-			return &home
-		case "profiles":
-			return &hosts
-		}
-		return nil
-	}
-	// Follow tracks the laid-out button, so neither the slide nor its width depends on the label's font metrics.
-	indicator := core.View{TestID: "header-page-indicator", PointerEvents: core.PointerEventsNone,
-		AccessibilityElementsHidden: func() bool { return true }, Follow: current,
-		FollowTransition: &core.LayoutTransition{Curve: core.LayoutSpring, Response: 180 * time.Millisecond, DampingRatio: 1},
-		Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Height: core.Pt(height), CornerRadius: appCornerRadius, BorderWidth: 1,
-			Shadows: []core.BoxShadow{ui.Shadow(0, 1, 2, 0, ui.Black(.1))}},
-		StyleFunc: paint(cx, func(p palette) core.Style {
-			if current() == nil {
-				return core.Style{Display: core.DisplayNone}
+// The thumb belongs to the persistent track, not to either page. A second
+// click during travel therefore retargets the same spring without a jump.
+func (w *workspace) headerNavigation(c *ui.Context) {
+	const gap, inset, height = 2, 3, 30
+	p := referencePalette(c.Theme().Dark)
+	track := ui.Row(c.Key("workspace-navigation")).Label("工作区").FocusGroup(ui.Horizontal).
+		Height(height + 2*inset).Padding(inset).Gap(gap).Radius(trackCornerRadius).Background(parseColor(p.SegTrack))
+	var x, width float32
+	position := float32(inset)
+	track.Children(func() {
+		for _, item := range []struct{ label, page string }{{"终端", ""}, {"主机", "profiles"}} {
+			textWidth, _ := c.MeasureText(0, ui.Span{Text: item.label})
+			buttonWidth := textWidth + 26
+			active := w.page == item.page
+			if active {
+				x, width = position, buttonWidth
 			}
-			return core.Style{Background: p.surface, BorderColor: p.border}
-		})}
-	button := func(ref *core.Ref, id, label, page string) core.Node {
-		selected := func() bool { return current() == ref }
-		ink := chromeInk(cx, selected)
-		return base.Button{TestID: id, Ref: ref, Label: label, Selected: selected,
-			OnPress: func(core.PressEvent) {
-				if w.page != page {
-					w.show(page)
-				}
-			},
-			Style: core.Style{Height: core.Pt(height), Padding: core.Symmetric(0, 13), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-			StyleFunc: roundedPaint(cx, func(p palette) core.Style {
-				return core.Style{FocusVisible: focusRing(p)}
-			}), Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: config.FontSize}, StyleFunc: func() core.Style { return core.Style{Color: ink()} }}}}
+			position += buttonWidth + gap
+			button := ui.ButtonBase(c.Key(item.page)).Label(item.label).Checked(active).
+				Width(buttonWidth).Height(height).Radius(appCornerRadius).Center()
+			if !active {
+				applyControlFeedback(button, c.Theme(), false)
+			}
+			button.Children(func() { ui.Text(c, item.label).TextColor(parseColor(p.Text)).SingleLine() })
+			button.OnClick(func() { w.show(item.page) })
+		}
+	})
+	if width == 0 { // Neither workspace is selected on the settings page.
+		return
 	}
-	return core.View{Style: core.Style{Direction: core.Row, Gap: 6}, Children: []core.Node{
-		indicator, button(&home, "shell-home", "终端", ""), button(&hosts, "hosts", "主机", "profiles"),
-	}}
+	motion := ui.SpringOptions{Duration: 180 * time.Millisecond}
+	x, width = track.Spring("thumb-x", x, motion), track.Spring("thumb-width", width, motion)
+	track.Draw(func(painter *ui.Painter, r ui.Rect) {
+		thumb := ui.Rect{X: r.X + x, Y: r.Y + inset, W: width, H: height}
+		painter.Fill(thumb, parseColor(p.SegThumb), appCornerRadius)
+		painter.Stroke(thumb, parseColor(p.Border), appCornerRadius, 1)
+	})
 }

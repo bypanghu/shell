@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/egoist/mygo/plugins/terminal"
 )
 
 func TestAvailable(t *testing.T) {

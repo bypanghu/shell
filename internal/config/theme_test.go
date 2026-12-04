@@ -39,7 +39,8 @@ func TestLegacyStyleMigration(t *testing.T) {
 	p := Profile{Label: "开发机", Host: "example.net", User: "dev", Port: 2222,
 		Color: "#2399EE", Protocol: ProtocolSSH, Auth: AuthPassword, CredentialID: "0123456789abcdef0123456789abcdef"}
 	want := Settings{Version: 1, Appearance: AppearanceLight, Accent: DefaultAccent, Font: "Monaco", Size: 18, CopyOnSelect: true, RightClickPaste: false,
-		LineNumbers: true, CursorBlink: false, CursorStyle: CursorBar, Profiles: []Profile{p}}
+		LineNumbers: true, CursorBlink: false, CursorStyle: CursorBar, Profiles: []Profile{p},
+		Screenshots: ScreenshotShortcuts{Region: DefaultScreenshotRegion, Display: DefaultScreenshotDisplay}}
 	const legacy = `{
 		"version":1, "font":"Monaco", "size":18,
 		"copy_on_select":true, "right_click_paste":false, "line_numbers":true,

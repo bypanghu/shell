@@ -7,10 +7,10 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/egoist/mygo/plugins/terminal"
 )
 
-// Options configures a local login shell. An empty path keeps NSGo's default
+// Options configures a local login shell. An empty path keeps MyGo's default
 // shell selection and login behavior. An explicit path must appear in Available.
 func Options(path string) (terminal.Options, error) {
 	return options(path, shellRegistry)
@@ -18,8 +18,8 @@ func Options(path string) (terminal.Options, error) {
 
 func options(path, registry string) (terminal.Options, error) {
 	if path == "" {
-		// Leave Command empty so NSGo runs its normal login-shell launch.
-		// If SHELL wasn't inherited, tell children the Unix default NSGo uses.
+		// Leave Command empty so MyGo runs its normal login-shell launch.
+		// If SHELL wasn't inherited, tell children the Unix default MyGo uses.
 		if os.Getenv("SHELL") == "" {
 			switch runtime.GOOS {
 			case "darwin":
@@ -40,7 +40,7 @@ func options(path, registry string) (terminal.Options, error) {
 		// These shells expose login startup through a documented CLI flag.
 		command = []string{path, "--login"}
 	} else {
-		// NSGo's explicit Command has no separate argv[0] field. Use exec
+		// MyGo's explicit Command has no separate argv[0] field. Use exec
 		// to set the conventional login name, including for csh and tcsh.
 		// -p ignores Bash's startup environment; the path is passed as data.
 		command = []string{"/bin/bash", "-p", "-c", `exec -a "$1" "$2"`, "localshell", "-" + name, path}

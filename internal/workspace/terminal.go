@@ -2,126 +2,155 @@ package workspace
 
 import (
 	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/base/terminal"
-	"github.com/nsgo-dev/nsgo/core"
+	"cyros.com/shell/internal/terminalread"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
 )
 
-func (w *workspace) terminalNode(s *session) core.Node {
-	prefs := w.settings
-	return core.Func(func(cx *core.Scope) core.Node {
-		ref := &terminal.Ref{}
-		view := terminal.View{
-			Terminal:  s.term,
-			Ref:       ref,
-			Font:      core.Font{Family: prefs.Font, Size: core.Points(prefs.Size)},
-			Theme:     nativeTerminalTheme(lightColors),
-			DarkTheme: nativeTerminalTheme(darkColors),
-			AutoFocus: true, MinimumContrast: 4.5,
-			RightClickAction: terminal.RightClickContextMenu,
-			Padding:          terminal.Padding{X: 12, Y: terminalPaddingY},
-			Style:            fill, Label: s.name, TestID: "terminal",
+func (w *workspace) terminalPage(c *ui.Context) {
+	s := w.active
+	if s == nil || s.term == nil {
+		ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
+			ui.Text(c, "没有打开的会话").TextColor(c.Theme().TextMuted)
+			if ui.Button(c, "打开 Local Shell").Clicked() {
+				w.openLocal()
+			}
+		})
+		return
+	}
+	p := terminalPalette(w.settings.Accent, c.Theme().Dark)
+	viewport := ui.Row(c).Key(s.id).FillWidth().Grow(1).MinWidth(0).MinHeight(0).Clip().Background(ui.Hex(p.Terminal))
+	fixed := s.viewport.fixed(c)
+	viewport.Children(func() {
+		if w.settings.LineNumbers {
+			ui.Box(c).Width(terminalGutterWidth).Shrink(0)
 		}
-		// Preserve NSGo's platform bindings, including Ctrl+C (interrupt) on
-		// non-Apple keyboards, and normal Command+C/Command+V on macOS.
-		if prefs.RightClickPaste {
-			view.RightClickAction = terminal.RightClickPaste
+		// The plugin owns key/text/composition handling, selection, clipboard
+		// gestures, scrollback, theme switching, and grid-to-PTY sizing. Key
+		// the parent by session so focus and IME belong to the displayed VT.
+		grid := terminal.View(c, s.term).Label(s.name).AutoFocus()
+		if !s.redrawHooked {
+			s.redrawHooked = terminalread.WatchRedraw(s.term, func() {
+				s.outputDirty.Store(true)
+			})
 		}
-		var gutter core.Node
-		var offset *core.Signal[core.Points]
-		if prefs.LineNumbers {
-			rows := core.NewSignal(cx, 0)
-			view.OnSizeChange = func(_, n int) { rows.Set(n) }
-			offset = core.NewSignal(cx, core.Points(0))
-			gutter = terminalGutter(cx, view, rows.Get, offset.Get)
+		if fixed == (viewportSize{}) {
+			grid.FillHeight().Grow(1).MinWidth(0).MinHeight(0)
+		} else {
+			gutter := float32(0)
+			if w.settings.LineNumbers {
+				gutter = terminalGutterWidth
+			}
+			grid.Size(max(fixed.w-gutter, 1), fixed.h).Shrink(0).AlignSelf(ui.Start)
 		}
-
-		// Observe the native selection rather than implementing a competing
-		// gesture or copying on every mouse move during a drag.
-		if prefs.CopyOnSelect {
-			bindTerminalSelectionCopy(cx, ref)
-		}
-		return core.View{
-			Style:     core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Overflow: core.Hidden},
-			StyleFunc: paint(cx, surfaceStyle),
-			Children:  []core.Node{terminalViewport(cx, gutter, terminalScreen(view, offset))},
+	})
+	now, services, gutter := c.Now(), c.Services(), w.settings.LineNumbers
+	viewport.DrawOver(func(draw *ui.Painter, r ui.Rect) {
+		s.viewport.observe(viewportSize{r.W, r.H}, now, services.Invalidate)
+		if gutter {
+			drawTerminalGutter(draw, r, s.term, p)
 		}
 	})
 }
 
-// NSGo v0.4.0 exposes only a boolean selection state, not selection events.
-// Watch for a new selection during a desktop left-button gesture, then copy
-// once on release. Tracking the transition avoids rewriting the clipboard
-// when a user clicks elsewhere while a prior terminal selection is visible.
-func bindTerminalSelectionCopy(cx *core.Scope, ref *terminal.Ref) {
-	var wasDown, sawEmpty bool
-	cx.Effect(func() {
-		down := core.MouseButtonHeld(cx, core.MouseButtonLeft)
-		if down {
-			// Subscribe to Ref.Selected only while the button is down: the ref
-			// may not yet be bound when this effect first runs during mounting.
-			selected := ref.Selected()
-			if !wasDown {
-				sawEmpty = false
-			}
-			sawEmpty = sawEmpty || !selected
-		} else if wasDown && sawEmpty {
-			// Read selection text from the emulator after release, without
-			// waiting for another paint. Copy ignores an empty selection.
-			cx.Post(ref.Copy)
-		}
-		wasDown = down
-	})
+type terminalPrefs struct {
+	font                string
+	size                int
+	accent              string
+	cursor              terminal.CursorStyle
+	blink, copyOnSelect bool
+	rightClick          terminal.RightClickAction
+}
+
+func terminalPreferencesOf(p config.Settings) terminalPrefs {
+	return terminalPrefs{font: p.Font, size: p.Size, accent: p.Accent,
+		cursor: terminalCursorStyle(p.CursorStyle), blink: p.CursorBlink,
+		copyOnSelect: p.CopyOnSelect, rightClick: terminalRightClick(p.RightClickPaste)}
+}
+
+func (p terminalPrefs) options(opts terminal.Options) terminal.Options {
+	opts.Font, opts.Cursor, opts.NoBlink = p.nativeFont(), p.cursor, !p.blink
+	opts.Theme, opts.DarkTheme = p.themes()
+	opts.CopyOnSelect, opts.RightClick = p.copyMode(), p.rightClick
+	opts.Padding, opts.MinimumContrast = terminal.Padding{X: 12, Y: 8}, 4.5
+	// An application in the terminal (including an SSH server) is not the
+	// user: only a selection or explicit copy action should set the clipboard.
+	opts.NoClipboardWrite = true
+	return opts
+}
+
+func (p terminalPrefs) nativeFont() terminal.Font {
+	return terminal.Font{Family: p.font, Size: float32(p.size)}
+}
+
+func (p terminalPrefs) copyMode() terminal.CopyOnSelect {
+	if p.copyOnSelect {
+		return terminal.CopyOnSelectClipboard
+	}
+	return terminal.CopyOnSelectNone
+}
+
+func (p terminalPrefs) themes() (*terminal.Theme, *terminal.Theme) {
+	return nativeTerminalTheme(terminalPalette(p.accent, false)), nativeTerminalTheme(terminalPalette(p.accent, true))
+}
+
+func terminalPalette(accent string, dark bool) config.Palette {
+	if dark {
+		return config.CurrentPalette().WithAccent(accent, true)
+	}
+	return config.LightPalette().WithAccent(accent, false)
 }
 
 func nativeTerminalTheme(p config.Palette) *terminal.Theme {
-	theme := &terminal.Theme{Background: parseColor(p.Terminal), Foreground: parseColor(p.Text), Cursor: parseColor(p.Accent), CursorText: parseColor(p.AccentInk), Selection: parseColor(p.TerminalSelection)}
+	th := &terminal.Theme{Background: ui.Hex(p.Terminal), Foreground: ui.Hex(p.Text),
+		Cursor: ui.Hex(p.Accent), CursorText: ui.Hex(p.AccentInk), Selection: ui.Hex(p.TerminalSelection)}
 	for i, value := range p.ANSI {
-		theme.Palette[i] = parseColor(value)
+		th.Palette[i] = ui.Hex(value)
 	}
-	return theme
-}
-
-func configureTerminalCursor(opts terminal.Options, prefs config.Settings) terminal.Options {
-	opts.Cursor, opts.CursorBlink = terminalCursorStyle(prefs.CursorStyle), prefs.CursorBlink
-	return opts
+	return th
 }
 
 func terminalCursorStyle(style string) terminal.CursorStyle {
 	switch style {
-	case "bar":
+	case config.CursorBar:
 		return terminal.CursorBar
-	case "underline":
+	case config.CursorUnderline:
 		return terminal.CursorUnderline
 	default:
 		return terminal.CursorBlock
 	}
 }
 
-func (w *workspace) applyCursorPreferences() {
-	style := terminalCursorStyle(w.settings.CursorStyle)
-	sequence := terminalCursorSequence(style, w.settings.CursorBlink)
-	for _, s := range w.sessions.GetUntracked() {
-		if s.term != nil {
-			s.term.SetCursor(style)
-			// Feed interprets DECSCUSR locally, never forwarding it to the PTY.
-			// NSGo v0.4.0 has no live setter for the default blink flag, so a
-			// later VT reset can restore the blink default from session startup.
-			s.term.Feed(sequence)
-		}
+func terminalRightClick(paste bool) terminal.RightClickAction {
+	if paste {
+		return terminal.RightClickPaste
 	}
+	return terminal.RightClickContextMenu
 }
 
-func terminalCursorSequence(style terminal.CursorStyle, blink bool) []byte {
-	// DECSCUSR assigns consecutive blinking/steady codes to each shape.
-	code := 1
-	switch style {
-	case terminal.CursorUnderline:
-		code = 3
-	case terminal.CursorBar:
-		code = 5
+func (w *workspace) applyTerminalPreferences() {
+	p := terminalPreferencesOf(w.settings)
+	for _, s := range w.sessions {
+		if s.term == nil {
+			continue
+		}
+		before := s.prefs
+		if before.font != p.font || before.size != p.size {
+			s.term.SetFont(p.nativeFont())
+		}
+		if before.accent != p.accent {
+			s.term.SetTheme(p.themes())
+		}
+		if before.copyOnSelect != p.copyOnSelect {
+			s.term.SetCopyOnSelect(p.copyMode())
+		}
+		if before.rightClick != p.rightClick {
+			_ = terminalread.SetRightClick(s.term, p.rightClick)
+		}
+		if before.cursor != p.cursor || before.blink != p.blink {
+			_ = terminalread.SetDefaultCursor(s.term, p.cursor, p.blink)
+		}
+		s.prefs = p
 	}
-	if !blink {
-		code++
-	}
-	return []byte{'\x1b', '[', byte('0' + code), ' ', 'q'}
+	w.refresh()
 }

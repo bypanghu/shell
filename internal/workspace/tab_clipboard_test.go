@@ -5,28 +5,77 @@ import (
 	"testing"
 
 	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/egoist/mygo/ui"
 )
 
-func TestTabCopiesOriginalHost(t *testing.T) {
-	if nsgotest.Target() != "" {
-		t.Skip("uses the headless clipboard")
+func TestMyGoTabActionsAndSessionLifecycle(t *testing.T) {
+	prefs := defaultTerminalSettings()
+	first, _ := testTerminal(t, terminalPreferencesOf(prefs))
+	remote, peer := testTerminal(t, terminalPreferencesOf(prefs))
+	last, _ := testTerminal(t, terminalPreferencesOf(prefs))
+	first.name, remote.name, last.name = "Local Shell", "test remote", "last terminal"
+	remote.id, last.id = 2, 3
+	profile := config.Profile{Label: remote.name, Host: "2001:db8::5", User: "tester", Port: 2222}
+	remote.source = sshSource(profile, false)
+	changed := profile
+	changed.Host = "other.invalid"
+	prefs.Profiles = []config.Profile{changed}
+	w := &workspace{settings: prefs, sessions: []*session{first, remote, last}, active: first}
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			w.sessionStrip(c)
+			w.terminalPage(c)
+		})
+	}, 500, 340)
+	if err := tt.RightClick(remote.name); err != nil {
+		t.Fatal(err)
 	}
-	p := config.Profile{Label: "demo", Host: "2001:db8::5", User: "tester", Port: 2222}
-	s := &session{name: p.Label, source: sshSource(p, false)}
-	p.Host = "other.invalid" // A saved profile may change while the tab is running.
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		w := &workspace{cx: cx, settings: config.Settings{Profiles: []config.Profile{p}}, messages: newMessageCenter(cx)}
-		w.sessions = core.NewSignalFunc(cx, []*session{s}, slices.Equal[[]*session])
-		return core.Group{w.tabContextMenu(cx, s, core.Text{Content: "demo"}, core.NewSignal(cx, (*session)(nil))), w.messages.node()}
-	})
-	app.RightClick("text:demo")
-	app.Press("role:menuitem 复制 IP")
-	if app.Clipboard != "2001:db8::5" {
-		t.Fatalf("copied %q, want only the original IPv6 address", app.Clipboard)
+	if err := tt.ChooseMenuItem("复制 IP"); err != nil {
+		t.Fatal(err)
 	}
-	app.RightClick("text:demo")
-	app.Press("role:menuitem 复制一个")
-	app.Find("text:原 SSH 配置已删除或更改，请从主机列表重新连接。")
+	if got := tt.Clipboard(); got != profile.Host {
+		t.Fatalf("copied %q, want original address %q", got, profile.Host)
+	}
+	if _, _, ok := remote.savedProfile(prefs.Profiles); ok {
+		t.Fatal("duplicate would connect to a changed endpoint")
+	}
+	if err := tt.Click(remote.name); err != nil {
+		t.Fatal(err)
+	}
+	if w.active != remote {
+		t.Fatal("click did not activate remote tab")
+	}
+	remote.term.Feed([]byte("retain transcript"))
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitExit(t, remote)
+	tt.Frame()
+	if _, ok := tt.Find(remote.tabLabel()); !ok || w.active != remote || !remote.exited() {
+		t.Fatal("endpoint exit did not retain the active tab with exit status")
+	}
+	if got, err := w.ShellContent(); err != nil || len(got) == 0 {
+		t.Fatalf("exited tab lost its output: %q, %v", got, err)
+	}
+	if err := tt.RightClick(remote.tabLabel()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("关闭左侧"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(w.sessions, []*session{remote, last}) || w.active != remote {
+		t.Fatalf("close-left: sessions=%v, active=%v", w.sessions, w.active)
+	}
+	awaitExit(t, first)
+	if err := tt.Click("关闭会话 " + remote.name); err != nil {
+		t.Fatal(err)
+	}
+	if w.active != last || !slices.Equal(w.sessions, []*session{last}) {
+		t.Fatal("closing the active tab did not select its neighbor")
+	}
+	w.closeSessions()
+	awaitExit(t, last)
+	if len(w.sessions) != 0 || w.active != nil {
+		t.Fatal("workspace shutdown retained closed sessions")
+	}
 }

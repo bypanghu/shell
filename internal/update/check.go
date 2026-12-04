@@ -22,7 +22,7 @@ type Result struct {
 	Newer bool
 }
 
-// Check takes the version from nsgo.yaml (without the tag's leading v).
+// Check takes the bundled MyGo application version (without the tag's leading v).
 // A plain go build has no version; in that case only the latest tag is reported.
 func Check(ctx context.Context, version string) (Result, error) {
 	return check(ctx, &http.Client{Timeout: 10 * time.Second}, latestAPI, version)

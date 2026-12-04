@@ -16,7 +16,10 @@ jobs:
     name: Test and build (Apple Silicon)
     if: ${{ !github.event.deleted }}
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 60
+    environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'macos-release' || 'ci' }}
+    env:
+      SIGN_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,19 +29,40 @@ jobs:
           go-version-file: go.mod
       - name: Run Go tests
         run: go test ./...
-      - name: Build and package the macOS app
+      - name: Set the application bundle version
+        run: |
+          jq --arg version "${RELEASE_TAG#v}" '.version = $version' mygo.json > "$RUNNER_TEMP/mygo-version.json"
+          mv "$RUNNER_TEMP/mygo-version.json" mygo.json
+      - name: Build the ad hoc CI package
+        if: env.SIGN_RELEASE != 'true'
+        run: go tool mygo build -platform darwin/arm64
+      - name: Sign and notarize the release package
+        if: env.SIGN_RELEASE == 'true'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NSGO_NOTARY_KEY_ID: ${{ secrets.NSGO_NOTARY_KEY_ID }}
+          NSGO_NOTARY_ISSUER: ${{ secrets.NSGO_NOTARY_ISSUER }}
+        run: bash .github/scripts/sign-macos.sh
+      - name: Verify the macOS package
         shell: bash
         run: |
-          # NSGo sets both core.App().Version and CFBundleShortVersionString.
           version="${RELEASE_TAG#v}"
-          go tool nsgo build -target macos_arm64 \
-            -version "$version" -build-number "$GITHUB_RUN_NUMBER"
-          app="dist/shell-${version}-macos_arm64/shell.app"
+          app="dist/darwin-arm64/shell.app"
+          test -f "$app/Contents/Resources/libghostty-vt.dylib"
           codesign --verify --deep --strict "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
 
-          cd dist/releases
+          mkdir -p dist/releases
           dmg="shell-${version}-macos-arm64.dmg"
+          cp "dist/darwin-arm64/shell-${version}-arm64.dmg" "dist/releases/$dmg"
+          cd dist/releases
+          shasum -a 256 "$dmg" > "$dmg.sha256"
+          if [[ "$SIGN_RELEASE" == 'true' ]]; then
+            xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+          fi
           hdiutil verify "$dmg"
           shasum -a 256 --check "$dmg.sha256"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -71,4 +95,4 @@ jobs:
           sha256sum --check ./*.sha256
           gh release create "$RELEASE_TAG" ./* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
-            --notes "请下载对应平台的安装文件，并使用同名 .sha256 文件校验。macOS 版本未经过 Apple 公证。"
+            --notes "请下载对应平台的安装文件，并使用同名 .sha256 文件校验。macOS 安装包已使用 Developer ID 签名并通过 Apple 公证。"

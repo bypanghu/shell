@@ -4,63 +4,95 @@ import (
 	"context"
 
 	"cyros.com/shell/internal/update"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
-func updatePreferences(cx *core.Scope, messages *messageCenter) core.Node {
-	return updatePanel(cx, messages, core.App().Version, update.Check)
+type updateState struct {
+	// Only accessed on the UI thread. An attempt owns its context, so a
+	// completion queued before leaving the page cannot change a newer panel.
+	request context.Context
+	cancel  context.CancelFunc
+	result  update.Result
+	message string
+	failed  bool
 }
 
-func updatePanel(cx *core.Scope, messages *messageCenter, version string, lookup func(context.Context, string) (update.Result, error)) core.Node {
-	label := "当前版本：" + version
-	if version == "" {
-		label = "当前版本：开发构建"
+type updateLookup func(context.Context, string) (update.Result, error)
+
+func (s *updateState) reset() {
+	if s.cancel != nil {
+		s.cancel()
 	}
-	attempt := core.NewSignal(cx, 0)
-	result := core.NewResource(cx, func() (int, bool) {
-		n := attempt.Get()
-		return n, n > 0
-	}, func(ctx context.Context, _ int, _ core.ResourceInfo) (update.Result, error) {
-		return lookup(ctx, version)
-	})
-	const messageID = "preferences-update-message"
-	cx.Effect(func() {
-		switch result.State() {
-		case core.ResourceErrored:
-			err := result.Err()
-			cx.Untrack(func() { messages.failure(messageID, "检查更新失败，请检查网络后重试。"+err.Error()) })
-		case core.ResourceReady:
-			r, _ := result.Get()
-			cx.Untrack(func() {
-				switch {
-				case r.Tag == "":
-					messages.warning(messageID, "暂无公开的正式版本。")
-				case r.Newer || version == "":
-					messages.success(messageID, "最新发布："+r.Tag)
-				default:
-					messages.success(messageID, "当前已是最新版本。")
+	*s = updateState{}
+}
+
+func (s *updateState) check(version string, lookup updateLookup, post func(func())) {
+	if s.request != nil {
+		return
+	}
+	s.reset()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.request, s.cancel = ctx, cancel
+	go func() {
+		result, err := lookup(ctx, version)
+		if ctx.Err() != nil {
+			return
+		}
+		post(func() {
+			if s.request != ctx {
+				return
+			}
+			s.reset()
+			s.result = result
+			s.failed = err != nil
+			switch {
+			case err != nil:
+				s.message = "检查更新失败，请检查网络后重试。" + err.Error()
+			case result.Tag == "":
+				s.message = "暂无公开的正式版本。"
+			case result.Newer || version == "":
+				s.message = "最新发布：" + result.Tag
+			default:
+				s.message = "当前已是最新版本。"
+			}
+		})
+	}()
+}
+
+func (w *workspace) updatePreferences(c *ui.Context) {
+	updatePanel(c, &w.prefs.update, mygo.App.Version(), update.Check, w.win.Update)
+}
+
+func updatePanel(c *ui.Context, s *updateState, version string, lookup updateLookup, post func(func())) {
+	prefGroup(c, "软件更新", func() {
+		current := version
+		if current == "" {
+			current = "开发构建"
+		}
+		preferenceHint(c, "当前版本："+current)
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+			label := "检查更新"
+			busy := s.request != nil
+			if busy {
+				label = "正在检查…"
+			}
+			if ui.Button(c.Key("check-updates"), label).Disabled(busy).Clicked() {
+				s.check(version, lookup, post)
+				c.Invalidate()
+			}
+			if r := s.result; !s.failed && r.Tag != "" && (r.Newer || version == "") {
+				if ui.Button(c.Key("open-release"), "打开发布页").Clicked() {
+					c.OpenURL(update.ReleasePage + r.Tag)
 				}
-			})
+			}
+		})
+		if s.message != "" {
+			if s.failed {
+				ui.Text(c, s.message).TextColor(c.Theme().Danger)
+			} else {
+				preferenceHint(c, s.message)
+			}
 		}
 	})
-	busy := func() bool {
-		state := result.State()
-		return state == core.ResourcePending || state == core.ResourceRefreshing
-	}
-	check := ui.Button{TextFunc: func() string {
-		if busy() {
-			return "正在检查…"
-		}
-		return "检查更新"
-	}, Disabled: busy, Variant: ui.ButtonSecondary, OnPress: func() {
-		messages.dismiss(messageID)
-		attempt.Update(func(n int) int { return n + 1 })
-	}}
-	return prefGroup(cx, sectionHeading(cx, "软件更新"), hint(label), row(check, core.Dynamic(func(sc *core.Scope) core.Node {
-		if r, ok := result.Get(); ok && r.Tag != "" && (r.Newer || version == "") {
-			return button("打开发布页", func() { sc.OpenURL(update.ReleasePage+r.Tag, nil) })
-		}
-		return nil
-	})))
 }

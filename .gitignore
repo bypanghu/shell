@@ -1,3 +1,5 @@
+.mygo/
+# Old local build cache from before the toolkit migration.
 .nsgo/
 /.claude/worktrees/
 /dist/

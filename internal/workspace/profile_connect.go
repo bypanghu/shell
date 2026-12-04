@@ -5,19 +5,18 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strconv"
 
 	"cyros.com/shell/internal/auth"
 	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/base/terminal"
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/egoist/mygo"
 )
 
-type profileConnect struct {
-	pending   *core.Signal[int]
-	unknown   *core.Signal[int]
-	unlocking *core.Signal[bool]
-	cancel    context.CancelFunc
+type hostAttempt struct {
+	index      int
+	permission bool
+	cancel     context.CancelFunc
 }
 
 func profileAddress(p config.Profile) string {
@@ -28,73 +27,97 @@ func profileAddress(p config.Profile) string {
 	return endpoint
 }
 
-const connectMessage = "host-connect-message"
+func (w *workspace) cancelHostAttempt() {
+	if a := w.profilesUI.attempt; a != nil {
+		a.cancel()
+		w.profilesUI.attempt = nil
+		w.refresh()
+	}
+}
 
-func (w *workspace) connectProfile(cx *core.Scope, state *profileConnect, index int, p config.Profile) {
-	if state.pending.GetUntracked() >= 0 {
+func (w *workspace) connectSavedProfile(p config.Profile) {
+	w.startSavedProfile(slices.Index(w.settings.Profiles, p), p, false)
+}
+
+func (w *workspace) startSavedProfile(index int, p config.Profile, verify bool) {
+	s := &w.profilesUI
+	if w.closed || s.attempt != nil || s.editor != nil {
 		return
 	}
-	method := p.AuthMethod()
-	if method != config.AuthPassword && method != config.AuthConfigPassword {
-		w.openProfileCommand(p)
-		return
+	if !verify {
+		s.untrusted = nil
 	}
-	w.messages.dismiss(connectMessage)
-	state.unknown.Set(-1)
-	state.pending.Set(index)
-	ctx, cancel := context.WithCancel(cx.Context())
-	state.cancel = cancel
-	var passphrase []byte
-	finish := func(conn *auth.Conn, err error) {
-		defer cancel()
-		state.unlocking.Set(false)
-		state.pending.Set(-1)
-		if ctx.Err() != nil {
-			if conn != nil {
-				_ = conn.Close()
-			}
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &hostAttempt{index: index, permission: localNetworkHost(p.Host), cancel: cancel}
+	s.attempt = a
+	start := func() {
+		a.permission = false
+		if verify {
+			w.cancelHostAttempt()
+			w.verifyProfile(p)
 			return
 		}
-		if err != nil {
-			switch {
-			case errors.Is(err, auth.ErrUnknownHost):
-				state.unknown.Set(index)
-				w.messages.warning(connectMessage, "SSH 主机尚未受信任，请使用交互式 SSH 核对指纹。")
-			case errors.Is(err, context.DeadlineExceeded):
-				w.messages.failure(connectMessage, "连接 SSH 服务器超时，请检查地址、端口和网络。")
-			case errors.Is(err, config.ErrPasswordUnlock):
-				w.messages.failure(connectMessage, "无法解锁 SSH 密码，请编辑主机并重新输入 SSH 密码。")
-			default:
-				w.messages.failure(connectMessage, "无法连接 SSH 服务器。"+err.Error())
-			}
+		var resolve auth.PasswordResolver
+		var key []byte
+		switch p.AuthMethod() {
+		case config.AuthPassword:
+			resolve = auth.ReadPassword
+		case config.AuthConfigPassword:
+			key = bytes.Clone(w.unlockKey)
+			resolve = auth.ConfigPasswordResolver(key)
+		default:
+			w.cancelHostAttempt()
+			w.openProfileCommand(p)
 			return
 		}
-		if conn != nil && w.open(p.Label, terminal.Options{Conn: conn}, sshSource(p, false)) {
-			w.messages.success(connectMessage, "已连接「"+p.Label+"」")
-		}
-	}
-	dial := func(resolve auth.PasswordResolver) {
+		w.refresh()
 		go func() {
-			// OpenPassword invokes resolve only after verifying the host key.
+			// The SSH transport calls the resolver only after verifying known_hosts.
 			conn, err := auth.OpenPassword(ctx, p, resolve)
-			clear(passphrase)
+			clear(key)
+			// Close a result that the UI never gets to adopt (e.g. on shutdown).
 			var release func() bool
 			if conn != nil {
-				// A successful result must not outlive an abandoned UI scope.
 				release = context.AfterFunc(ctx, func() { _ = conn.Close() })
 			}
-			cx.Post(func() {
-				if release != nil && !release() {
-					conn = nil
+			mygo.RunOnMain(func() {
+				if ctx.Err() != nil {
+					return
 				}
-				finish(conn, err)
+				if release != nil && !release() {
+					return
+				}
+				w.cancelHostAttempt()
+				switch {
+				case errors.Is(err, auth.ErrUnknownHost):
+					s.untrusted = &p
+					w.notify("SSH 主机尚未受信任，请使用交互式 SSH 核对指纹。")
+				case errors.Is(err, context.DeadlineExceeded):
+					w.notify("连接 SSH 服务器超时，请检查地址、端口和网络。")
+				case errors.Is(err, config.ErrPasswordUnlock):
+					w.notify("无法解锁 SSH 密码，请编辑主机并重新输入 SSH 密码。")
+				case err != nil:
+					w.notify("无法连接 SSH 服务器：" + err.Error())
+				case conn != nil:
+					w.openSSHConn(p, conn)
+				}
 			})
 		}()
 	}
-	if method == config.AuthPassword {
-		dial(auth.ReadPassword)
+	if !a.permission {
+		start()
 		return
 	}
-	passphrase = bytes.Clone(w.unlockKey)
-	dial(auth.ConfigPasswordResolver(passphrase))
+	w.refresh()
+	hostAsync(ctx, func() func() {
+		status := hostPermission(ctx, p.Host)
+		return func() {
+			if msg := localNetworkNotice(status); msg != "" {
+				w.cancelHostAttempt()
+				w.notify(msg)
+				return
+			}
+			start()
+		}
+	})
 }

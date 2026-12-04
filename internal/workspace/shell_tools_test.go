@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/egoist/mygo/plugins/terminal"
 )
 
 func toolSession(t *testing.T, output string) *session {

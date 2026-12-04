@@ -1,9 +1,6 @@
 package workspace
 
-import (
-	"cyros.com/shell/internal/config"
-	"github.com/nsgo-dev/nsgo/core"
-)
+import "cyros.com/shell/internal/config"
 
 // A tab remembers how it was opened, not its live connection or credentials.
 type sessionSource struct {
@@ -19,40 +16,26 @@ func sshSource(p config.Profile, verify bool) sessionSource {
 
 func (s *session) address() string { return s.source.host }
 
+func (s *session) savedProfile(profiles []config.Profile) (int, config.Profile, bool) {
+	for i, p := range profiles {
+		if p.Label == s.name && sshSource(p, s.source.verify) == s.source {
+			return i, p, true
+		}
+	}
+	return -1, config.Profile{}, false
+}
+
 func (w *workspace) duplicateSession(s *session) {
 	if s.address() == "" {
 		w.openLocalShell(s.source.shell)
 		return
 	}
-	// Resolve the current profile rather than reusing an old password or
-	// reconnecting to a different endpoint that now has this label.
-	lookup := func() (int, config.Profile, bool) {
-		for i, p := range w.settings.Profiles {
-			if p.Label == s.name && sshSource(p, s.source.verify) == s.source {
-				return i, p, true
-			}
-		}
-		w.messages.warning("session-profile", "原 SSH 配置已删除或更改，请从主机列表重新连接。")
-		return -1, config.Profile{}, false
-	}
-	i, p, ok := lookup()
+	// Resolve the current profile, not an old credential or the new endpoint
+	// of a profile whose label happens to match.
+	i, p, ok := s.savedProfile(w.settings.Profiles)
 	if !ok {
+		w.notify("原 SSH 配置已删除或更改，请从主机列表重新连接。")
 		return
 	}
-	state := newProfileConnect(w.cx)
-	w.withHostPermission(w.cx, state, i, p.Host, func() {
-		i, p, ok := lookup()
-		if !ok {
-			return
-		}
-		if s.source.verify {
-			w.verifyProfile(p)
-			return
-		}
-		w.connectProfile(w.cx, state, i, p)
-	})
-}
-
-func newProfileConnect(cx *core.Scope) *profileConnect {
-	return &profileConnect{pending: core.NewSignal(cx, -1), unknown: core.NewSignal(cx, -1), unlocking: core.NewSignal(cx, false)}
+	w.startSavedProfile(i, p, s.source.verify)
 }

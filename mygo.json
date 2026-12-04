@@ -1,0 +1,16 @@
+{
+  "name": "shell",
+  "identifier": "dev.cyros.shell",
+  "version": "0.2.0",
+  "icon": "assets/app.png",
+  "out": "dist",
+  "macos": {
+    "minimumSystemVersion": "13.0",
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "连接内网服务器",
+      "NSBonjourServices": [
+        "_shell-lan-check._tcp"
+      ]
+    }
+  }
+}

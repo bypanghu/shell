@@ -1,133 +1,147 @@
 package workspace
 
 import (
-	"fmt"
+	"math"
+	"time"
 
-	"github.com/nsgo-dev/nsgo/base"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
+	"cyros.com/shell/internal/config"
+	"github.com/egoist/mygo/ui"
 )
 
 const (
-	sessionTabMaxWidth core.Points = 160
-	sessionTabHeight   core.Points = 26
-	sessionTabGap      core.Points = 8
-	sessionFocusGap    core.Points = 4
-	sessionStripSize   core.Points = 40
-	headerPadding      core.Points = 5
+	sessionTabMaxWidth = 160
+	sessionTabHeight   = 26
+	sessionTabGap      = 8
+	sessionStripSize   = 40
 )
 
-func (w *workspace) sessionStrip(cx *core.Scope) core.Node {
-	width := core.NewSignal(cx, core.Points(0))
-	menuTarget := core.NewSignal(cx, (*session)(nil))
-	listWidth := core.NewSignal(cx, core.Points(0))
-	overflows := core.NewMemo(cx, func() bool {
-		return width.Get() > 0 && listWidth.Get() > width.Get()-2*headerPadding
-	})
-	return core.View{TestID: "session-strip", OnLayout: func(b core.Bounds) { width.Set(b.Size.Width) },
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: 0,
-			Height: core.Pt(sessionStripSize), Padding: core.Symmetric(0, headerPadding), Gap: sessionTabGap},
-		StyleFunc: paint(cx, func(p palette) core.Style {
-			return core.Style{Background: p.surface, Borders: core.Edges{Bottom: 1}, BorderColor: p.border}
-		}), Children: []core.Node{
-			core.Scroll{TestID: "session-scroll", Horizontal: true, HideIndicator: true,
-				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pt(sessionTabHeight + 2*sessionFocusGap)},
-				Children: []core.Node{base.Tabs{TestID: "session-tabs", Label: "打开的会话",
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: sessionTabGap,
-						Height: core.Pt(sessionTabHeight + 2*sessionFocusGap), Padding: core.Symmetric(0, sessionFocusGap)},
-					OnLayout: func(b core.Bounds) { listWidth.Set(b.Size.Width) },
-					Children: []core.Node{core.Each(w.sessions.Get, func(s *session) int { return s.id },
-						func(cx *core.Scope, item func() *session, _ func() int) core.Node {
-							return w.sessionTab(cx, item(), func() bool { overflows.Get(); return width.Get() > 0 }, menuTarget)
-						})},
-				}},
-			},
-			core.Show{When: overflows.Get, Then: w.sessionOverflow},
-		},
+func (w *workspace) sessionStrip(c *ui.Context) {
+	w.syncSessionOutputs()
+	palette := terminalPalette(w.settings.Accent, c.Theme().Dark)
+	var dotAlpha float32
+	for _, s := range w.sessions {
+		if s.hasOutput && !(w.active == s && w.page == "") {
+			dotAlpha = activityDotAlpha(c)
+			break
+		}
 	}
-}
-
-func (w *workspace) sessionOverflow(cx *core.Scope) core.Node {
-	return ui.Menu{Label: "显示所有会话", TestID: "session-overflow", Align: core.AlignEnd, MaxHeight: 320,
-		Trigger: ui.Button{Icon: lucide.ChevronDown, Variant: ui.ButtonGhost, Side: sessionTabHeight, IconSize: 16},
-		Children: []core.Node{core.Each(w.sessions.Get, func(s *session) int { return s.id },
-			func(_ *core.Scope, item func() *session, _ func() int) core.Node {
-				s := item()
-				return ui.MenuItem{TestID: fmt.Sprintf("session-menu-%d", s.id), TextFunc: s.tabLabel,
-					Checked: func() bool { w.revision.Get(); return w.active == s }, OnSelect: func() { w.selectSession(s) }}
-			})},
-	}
-}
-
-func (s *session) tabTitle() string { return fmt.Sprintf("%s", s.name) }
-
-func (s *session) tabLabel() string {
-	label := s.tabTitle()
-	if status := s.status.Get(); status != "" {
-		return label + " · " + status
-	}
-	return label
-}
-
-func (w *workspace) sessionTab(cx *core.Scope, s *session, laidOut func() bool, menuTarget *core.Signal[*session]) core.Node {
-	selected := func() bool { w.revision.Get(); return w.active == s && w.page == "" }
-	var frame core.Ref
-	cx.Effect(func() {
-		if selected() && laidOut() {
-			frame.Reveal(core.RevealOptions{Margin: core.Symmetric(0, sessionFocusGap)})
+	strip := ui.Row(c).Height(sessionStripSize).Shrink(0).AlignItems(ui.Center).Padding(0, 5).Gap(4).
+		Background(ui.Hex(palette.Shell)).BorderWidth(0, 0, 1, 0).BorderColor(ui.Hex(palette.Border))
+	strip.Children(func() {
+		width := strip.Bounds().W
+		if width <= 0 {
+			width, _ = c.Size()
+		}
+		var required float32 = 8 // room for the first and last focus rings
+		for i, s := range w.sessions {
+			if i > 0 {
+				required += sessionTabGap
+			}
+			selected := w.active == s && w.page == ""
+			required += sessionTabWidth(s.name, selected, !selected && s.hasOutput)
+		}
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(34).Children(func() {
+			ui.Row(c).Role(ui.RoleTabList).Label("打开的会话").FocusGroup(ui.Horizontal).
+				Height(34).Padding(0, 4).Gap(sessionTabGap).AlignItems(ui.Center).Children(func() {
+				for _, s := range w.sessions {
+					w.sessionTab(c, s, palette, dotAlpha)
+				}
+			})
+		})
+		if required > width-10 {
+			ui.MenuButton(c, "⌄", func(m *ui.Menu) {
+				for _, s := range w.sessions {
+					if m.Item(s.tabLabel()).Checked(w.active == s && w.page == "").Chosen() {
+						w.selectSession(s)
+					}
+				}
+			}).Size(28, sessionTabHeight).Shrink(0).Label("显示所有会话").Tooltip("显示所有会话")
 		}
 	})
-	label := s.tabTitle()
-	closeLabel := "关闭会话 " + label
-	colors := ui.ColorsOf(cx)
-	menuItemPaint := func() core.Style {
-		return core.Style{CornerRadius: ui.RadiusControl - 2, Hover: &core.Style{Background: colors.Hover()},
-			Active: &core.Style{Background: colors.Pressed()}, FocusVisible: focusRing(paletteFor(cx))}
+}
+
+func sessionTabWidth(name string, selected, hasDot bool) float32 {
+	width := float32(34) // icon and horizontal padding
+	for _, g := range ui.Shape(name, ui.Font{Size: 13}) {
+		width += g.Advance
 	}
-	face := core.View{Ref: &frame, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
-		MaxWidth: core.Pt(sessionTabMaxWidth), Height: core.Pt(sessionTabHeight), FlexShrink: 0},
-		StyleFunc: roundedPaint(cx, func(p palette) core.Style {
-			if selected() {
-				return core.Style{Background: p.selected}
+	if selected {
+		width += 26 // close control, trailing margin and the selected frame's two border edges
+	} else if hasDot {
+		width += 12 // activity indicator dot and gap
+	}
+	return min(sessionTabMaxWidth, width)
+}
+
+func activityDotAlpha(c *ui.Context) float32 {
+	if c.Preferences().ReduceMotion {
+		return 1
+	}
+	c.AnimationFrame()
+	const period = 1200 * time.Millisecond
+	phase := float64(c.Now().UnixNano()%int64(period)) / float64(period)
+	return float32(0.25 + 0.75*(0.5+0.5*math.Sin(2*math.Pi*phase)))
+}
+
+func activityDotColor(dark bool) ui.Color {
+	if dark {
+		return ui.Hex("#60A5FA")
+	}
+	return ui.Hex("#3B82F6")
+}
+
+func (w *workspace) sessionTab(c *ui.Context, s *session, palette config.Palette, dotAlpha float32) {
+	selected := w.active == s && w.page == ""
+	hasDot := !selected && s.hasOutput
+	label := s.tabLabel()
+	frame := ui.Row(c).Key(s.id).Height(sessionTabHeight).Width(sessionTabWidth(s.name, selected, hasDot)).Shrink(0).
+		AlignItems(ui.Center).Radius(6)
+	if selected {
+		frame.Background(ui.Hex(palette.SegThumb)).Border(1, ui.Hex(palette.Border))
+	}
+	services := c.Services()
+	frame.ContextMenu(func(m *ui.Menu) { w.tabContextMenu(m, s, services) }).Children(func() {
+		// Checked exposes the tab state without Selected's automatic accent fill.
+		tab := ui.ButtonBase(c).Role(ui.RoleTab).Checked(selected).Label(label).Tooltip(label).
+			Row().Grow(1).MinWidth(0).Height(sessionTabHeight).AlignItems(ui.Center).Padding(0, 8).Gap(4).Radius(6)
+		if !selected {
+			tabFeedback(tab, palette)
+		}
+		if selected && !s.tabWasSelected {
+			tab.ScrollIntoView()
+		}
+		s.tabWasSelected = selected
+		if tab.Clicked() {
+			w.selectSession(s)
+		}
+		tab.Children(func() {
+			glyph := "›_"
+			if s.exited() {
+				glyph = "□"
 			}
-			return core.Style{}
-		}),
-		Children: []core.Node{
-			base.Tab{
-				TestID:    fmt.Sprintf("session-tab-%d", s.id),
-				LabelFunc: s.tabLabel,
-				Selected:  selected,
-				Tooltip:   chromeTip(cx, "", s.tabLabel), OnPress: func(core.PressEvent) { w.selectSession(s) },
-				Style: core.Style{
-					Direction:  core.Row,
-					AlignItems: core.AlignCenter,
-					Height:     core.Pt(sessionTabHeight),
-					FlexGrow:   1,
-					FlexShrink: 1,
-					MinWidth:   core.Pt(0),
-					Padding:    core.Symmetric(0, 8),
-					Gap:        2,
-				},
-				StyleFunc: menuItemPaint,
-				Children: []core.Node{
-					core.Show{When: func() bool { return s.status.Get() == "" }, Then: func(*core.Scope) core.Node {
-						return ui.Icon(lucide.Terminal, 12, colors.Muted)
-					}, Else: func(*core.Scope) core.Node { return ui.Icon(lucide.CircleStop, 14, colors.Muted) }},
-					core.Text{Content: label, MaxLines: 1, EllipsizeMode: core.EllipsizeTail, Style: ui.TypeBody.Merge(core.Style{FlexShrink: 1, MinWidth: core.Pt(0)}),
-						StyleFunc: ui.Colored(colors.Text)},
-				},
-			},
-			core.Show{When: selected, Then: func(*core.Scope) core.Node {
-				return base.Button{TestID: fmt.Sprintf("session-close-%d", s.id), Label: closeLabel, Tooltip: chromeTip(cx, closeLabel, nil),
-					OnPress: func(core.PressEvent) { w.closeSession(s) },
-					Style: core.Style{Width: core.Pt(22), Height: core.Pt(22), Margin: core.Edges{Left: 2, Right: 1},
-						FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-					StyleFunc: menuItemPaint,
-					Children:  []core.Node{ui.Icon(lucide.X, 13, colors.Text)},
-				}
-			}},
-		},
+			ui.Text(c, glyph).Width(14).Shrink(0).FontSize(12).TextColor(ui.Hex(palette.Muted))
+			ui.Text(c, s.name).FontSize(13).TextColor(ui.Hex(palette.Text)).Shrink(1).MinWidth(0).SingleLine().Ellipsis("…")
+			if hasDot {
+				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(activityDotColor(c.Theme().Dark).Alpha(dotAlpha))
+			}
+		})
+		if selected {
+			closeLabel := "关闭会话 " + s.name
+			close := ui.ButtonBase(c).Label(closeLabel).Tooltip(closeLabel).Size(22, 22).Margin(0, 2, 0, 0).Shrink(0).
+				AlignItems(ui.Center).Justify(ui.Center).Radius(5)
+			tabFeedback(close, palette)
+			close.Children(func() { ui.Text(c, "×").FontSize(15).TextColor(ui.Hex(palette.Text)) })
+			if close.Clicked() {
+				w.closeSession(s)
+			}
+		}
+	})
+}
+
+func tabFeedback(el ui.Element, palette config.Palette) {
+	if el.Pressed() {
+		el.Background(ui.Hex(palette.Selected))
+	} else if el.Hovered() {
+		el.Background(ui.Hex(palette.ControlHover))
 	}
-	return w.tabContextMenu(cx, s, face, menuTarget)
 }

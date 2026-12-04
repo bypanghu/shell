@@ -1,22 +1,22 @@
 # Cyros Shell
 
-基于 NSGo 0.4 和 Ghostty VT 的 macOS 终端。启动时在用户主目录打开本地登录 shell；顶栏右侧的加号新建会话，终端上方的标签切换会话。切换到连接列表或设置时，会话继续运行。
+基于 MyGo 原生 UI 和 Ghostty VT 的 macOS 终端。启动时在用户主目录打开本地登录 shell；顶栏右侧的加号新建会话，终端上方的标签切换会话。切换到连接列表或设置时，会话继续运行。
 
 
 
 ## 开发与运行
 
-需要 Go（版本见 `go.mod`）和 nsgo CLI。
+需要 macOS 13 或更新版本和 Go（版本见 `go.mod`）。项目固定了 MyGo CLI，无需单独安装。首次开发或测试会下载并校验 Ghostty VT 动态库，打包后的应用自带该库。
 
 ```sh
-nsgo dev                         # 本机开发模式
-nsgo build -skip-installers macos # 按 nsgo.yaml 构建 Apple Silicon 应用
-open dist/shell-0.1.1-macos_arm64/shell.app
+go tool mygo dev
+go tool mygo build -platform darwin/arm64 -skip-dmg
+open dist/darwin-arm64/shell.app
 ```
 
 ## 发布与检查更新
 
-推送分支或提交 Pull Request 时，GitHub Actions 会运行测试并构建 macOS Apple Silicon 应用。只有推送到 `main` 且构建成功时，才会把可直接打开的 `.dmg` 安装包和对应的 `.dmg.sha256` 校验文件分别发布到 [GitHub Releases](https://github.com/bypanghu/shell/releases)。版本标签形如 `v0.1.42`，末位是工作流运行编号，不必手动打 tag。应用内版本与 Release 使用同一个版本号。默认构建使用 macOS ad hoc 签名，未做 Apple 公证；首次打开时 Gatekeeper 可能会提示。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需配置个人令牌；仓库或组织策略需允许发布任务使用 `contents: write` 权限。
+推送分支或提交 Pull Request 时，GitHub Actions 会运行测试并构建 macOS Apple Silicon 应用。只有推送到 `main` 且构建成功时，才会把可直接打开的 `.dmg` 安装包和对应的 `.dmg.sha256` 校验文件分别发布到 [GitHub Releases](https://github.com/bypanghu/shell/releases)。版本标签形如 `v0.1.42`，末位是工作流运行编号，不必手动打 tag。应用内版本与 Release 使用同一个版本号。PR 与普通分支仅做 ad hoc 签名；`main` 发布包必须通过 Developer ID 签名和 Apple 公证。首次发布前请按[签名配置](docs/release.md)设置 GitHub Environment Secrets。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需配置个人令牌；仓库或组织策略需允许发布任务使用 `contents: write` 权限。
 
 在「设置 → 通用 → 软件更新」点击「检查更新」，即可查询最新的公开正式版。发现新版后点击「打开发布页」手动下载安装。检查只在点击时联网，不发送终端内容、SSH 配置或凭据，也不会自动替换正在运行的应用。
 
@@ -44,15 +44,15 @@ open dist/shell-0.1.1-macos_arm64/shell.app
 
 两个读取方法均返回 `(string, error)`；没有选中会话时返回 `ErrNoActiveShell`。
 
-输入命令时，在读取上下文的同一个 UI 回调里保存 `id, err := tools.ActiveSessionID()`。AI 生成命令后，通过 `cx.Post` 回到原工作区，调用 `tools.RequestCommandInput(id, command, done)`。应用会显示会话名称、ID 和完整命令，由用户确认后粘贴到光标处，不清空已有输入，也不发送回车。目标不再是当前终端、已关闭或进程已退出时拒绝输入，不会改投其他标签。只接受最多 4096 字节的可打印单行文本，不接受换行、Tab 或终端控制序列。`done(nil)` 表示输入已排队，不表示命令已执行。工具不记录命令，也不会将内容发送给模型。
+输入命令时，在读取上下文的同一个 UI 回调里保存 `id, err := tools.ActiveSessionID()`。AI 生成命令后，通过 `mygo.RunOnMain` 回到原工作区，调用 `tools.RequestCommandInput(id, command, done)`。应用会显示会话名称、ID 和完整命令，由用户确认后粘贴到光标处，不清空已有输入，也不发送回车。目标不再是当前终端、已关闭或进程已退出时拒绝输入，不会改投其他标签。只接受最多 4096 字节的可打印单行文本，不接受换行、Tab 或终端控制序列。`done(nil)` 表示输入已排队，不表示命令已执行。工具不记录命令，也不会将内容发送给模型。
 
-NSGo v0.4.0 未公开光标行读取 API。兼容代码集中在 `internal/terminalread`，在模拟器锁内按实际光标位置取行，不滚动视图；升级 NSGo 时应运行 `go test ./internal/workspace -run TestShellTools`。
+详见[原生终端实现](docs/terminal-mygo.md)。
 
 ## 验证
 
 ```sh
 go test ./...
-nsgo test -target macos -run TestWorkspace
+go tool mygo build -platform darwin/arm64 -skip-dmg
 ```
 
-持久化与校验在 `internal/config`，会话、连接表单、终端设置在 `internal/workspace`，入口 `app.go` 只负责启动。
+配置与认证在 `internal/config` 和 `internal/auth`，界面和会话在 `internal/workspace`。`app.go` 只启动 MyGo 的应用事件循环。见[MyGo 原生界面迁移](docs/mygo.md)。
