@@ -20,6 +20,7 @@ func TestPersistence(t *testing.T) {
 	}
 	s.Profiles = append(s.Profiles, example())
 	s.Size = 18
+	s.ShowMenuBarIcon = true
 	if err := Save(path, s); err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"cyros.com/shell/internal/config"
@@ -35,6 +36,30 @@ func TestWorkspaceNavigation(t *testing.T) {
 	app.Key(ui.Cmd, ui.KeyComma)
 	if w.page != "settings" {
 		t.Fatalf("after settings shortcut: page %q", w.page)
+	}
+	if runtime.GOOS == "darwin" {
+		if !app.HasText("登录时自动启动") {
+			t.Fatal("missing login preference")
+		}
+		icon, ok := app.AccessByRole(ui.RoleSwitch, "在菜单栏显示图标")
+		if !ok || icon.Offscreen {
+			t.Fatal("missing menu bar switch")
+		}
+		r := icon.Bounds
+		app.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		if !w.prefs.draft.showMenuBarIcon || w.settings.ShowMenuBarIcon {
+			t.Fatal("menu bar preference must remain a draft before saving")
+		}
+		click("还原更改")
+		if w.prefs.draft.showMenuBarIcon {
+			t.Fatal("discard did not restore the menu bar preference")
+		}
+		app.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		click("保存并应用")
+		stored, err := config.Load(w.path)
+		if err != nil || !stored.ShowMenuBarIcon || w.prefs.draft != w.prefs.saved {
+			t.Fatalf("menu bar preference was not saved: %v", err)
+		}
 	}
 	click("终端行为")
 	if !app.HasText("本地 Shell") {

@@ -7,3 +7,9 @@ import _ "embed"
 //
 //go:embed app.png
 var HeaderIcon []byte
+
+// MenuBarIcon is the 36px (18pt at 2x) template for the macOS menu bar:
+// black on transparent, so the system tints it like its own icons.
+//
+//go:embed menubar.png
+var MenuBarIcon []byte

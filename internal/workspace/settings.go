@@ -23,25 +23,28 @@ const (
 type preferences struct {
 	appearance, accent, font, size, localShell              string
 	copyOnSelect, rightClickPaste, lineNumbers, cursorBlink bool
+	openAtLogin, showMenuBarIcon                            bool
 	cursorStyle                                             string
 	screenshots                                             config.ScreenshotShortcuts
 	screenshotOutput                                        config.ScreenshotOutput
 }
 
 type settingsState struct {
-	section   int
-	saved     preferences
-	draft     preferences
-	fonts     []string
-	shells    []string
-	fontError bool
-	update    updateState
+	section          int
+	saved            preferences
+	draft            preferences
+	fonts            []string
+	shells           []string
+	fontError        bool
+	update           updateState
+	loginUnavailable bool
 }
 
 func preferencesFrom(s config.Settings) preferences {
 	return preferences{
 		appearance: s.Appearance, accent: s.Accent, font: s.Font, size: strconv.Itoa(s.Size), localShell: s.LocalShell,
-		copyOnSelect: s.CopyOnSelect, rightClickPaste: s.RightClickPaste, lineNumbers: s.LineNumbers,
+		showMenuBarIcon: s.ShowMenuBarIcon,
+		copyOnSelect:    s.CopyOnSelect, rightClickPaste: s.RightClickPaste, lineNumbers: s.LineNumbers,
 		cursorBlink: s.CursorBlink, cursorStyle: s.CursorStyle, screenshots: s.Screenshots, screenshotOutput: s.ScreenshotOutput,
 	}
 }
@@ -62,6 +65,7 @@ func (v preferences) applyTo(s config.Settings) (config.Settings, error) {
 	}
 	s.Appearance, s.Accent, s.Font, s.Size = v.appearance, v.accent, v.font, n
 	s.LocalShell = v.localShell
+	s.ShowMenuBarIcon = v.showMenuBarIcon
 	s.CopyOnSelect, s.RightClickPaste, s.LineNumbers = v.copyOnSelect, v.rightClickPaste, v.lineNumbers
 	s.CursorBlink, s.CursorStyle = v.cursorBlink, v.cursorStyle
 	s.Screenshots = shortcuts
@@ -71,8 +75,14 @@ func (v preferences) applyTo(s config.Settings) (config.Settings, error) {
 
 func (w *workspace) beginSettings() {
 	families, err := fonts.Families()
-	saved := preferencesFrom(w.settings)
-	w.prefs = settingsState{saved: saved, draft: saved, fonts: families, shells: localshell.Available(), fontError: err != nil}
+	w.prefs = settingsState{fonts: families, shells: localshell.Available(), fontError: err != nil}
+	w.resetPreferences()
+}
+
+func (w *workspace) resetPreferences() {
+	w.prefs.saved = preferencesFrom(w.settings)
+	w.prefs.draft = w.prefs.saved
+	w.prefs.readLoginPreference()
 }
 
 func (w *workspace) endSettings() {
@@ -100,9 +110,13 @@ func (w *workspace) applySettingsDraft() {
 		w.stopScreenshotShortcutRecording()
 		w.bindScreenshots()
 	}
-	w.prefs.saved = preferencesFrom(w.settings)
-	w.prefs.draft = w.prefs.saved
-	w.notify("已保存并应用设置")
+	systemErr := errors.Join(w.applyMenuBarIcon(), w.prefs.applyLoginPreference())
+	w.resetPreferences()
+	if systemErr != nil {
+		w.notify("设置已保存。" + systemErr.Error())
+	} else {
+		w.notify("已保存并应用设置")
+	}
 	w.refresh()
 }
 
@@ -143,7 +157,7 @@ func (w *workspace) settingsPage(c *ui.Context) {
 			dirty := p.draft != p.saved
 			if ui.Button(c, "还原更改").Disabled(!dirty).Clicked() {
 				w.stopScreenshotShortcutRecording()
-				p.draft = p.saved
+				w.resetPreferences()
 				c.Invalidate()
 			}
 			if ui.PrimaryButton(c, "保存并应用").Disabled(!dirty).Clicked() {
@@ -196,6 +210,15 @@ func prefGroup(c *ui.Context, title string, children func()) {
 	})
 }
 
+func preferenceSwitch(c *ui.Context, label string, value *bool) ui.Element {
+	var control ui.Element
+	ui.Row(c).FillWidth().MinHeight(32).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+		ui.Text(c, label)
+		control = ui.Switch(c.Key(label), value).Label(label)
+	})
+	return control
+}
+
 func preferenceHint(c *ui.Context, text string) {
 	ui.Text(c, text).TextColor(parseColor(referencePalette(c.Theme().Dark).ControlText))
 }
@@ -203,6 +226,7 @@ func preferenceHint(c *ui.Context, text string) {
 func (w *workspace) generalPreferences(c *ui.Context) {
 	p := &w.prefs
 	d := &p.draft
+	w.systemPreferences(c)
 	prefGroup(c, "窗口外观", func() {
 		preferenceSelect(c, "窗口外观", &d.appearance, []preferenceOption{
 			{config.AppearanceSystem, "跟随系统"}, {config.AppearanceLight, "浅色"}, {config.AppearanceDark, "深色"},

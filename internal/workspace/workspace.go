@@ -13,6 +13,7 @@ import (
 
 type workspace struct {
 	win        *mygo.Window
+	menuBar    *mygo.Tray // the status item while settings.ShowMenuBarIcon is on
 	path       string
 	loadErr    error
 	unlockKey  []byte
@@ -46,7 +47,10 @@ func OpenWindow() {
 	w := loadWorkspace(os.UserConfigDir())
 	w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cyros Shell", Width: 1200, Height: 760,
 		MinWidth: 720, MinHeight: 440, TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(w.layout)})
-	w.win.OnClosed(w.close)
+	w.bindWindowLifecycle()
+	if err := w.applyMenuBarIcon(); err != nil {
+		w.notify(err.Error())
+	}
 	w.applyTheme()
 	w.bindScreenshots()
 	w.openLocal()
@@ -58,6 +62,7 @@ func (w *workspace) close() {
 		return
 	}
 	w.closed = true
+	w.closeMenuBarIcon()
 	w.leaveProfiles()
 	if w.page == "settings" {
 		w.endSettings()
