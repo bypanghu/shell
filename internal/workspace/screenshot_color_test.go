@@ -42,7 +42,7 @@ func TestScreenshotMaskAndColorPicker(t *testing.T) {
 	}
 	app.Release(float32(cx-60), float32(cy-30))
 	click("箭头")
-	app.Key(0, ui.KeyH)
+	click("色号")
 	app.Advance(time.Second)
 	click("从图取色")
 	app.ClickAt(float32(cx), float32(cy))
@@ -54,7 +54,7 @@ func TestScreenshotMaskAndColorPicker(t *testing.T) {
 	if e.choosingColor || e.ink == e.pendingColor {
 		t.Fatal("cancel committed color")
 	}
-	app.Key(0, ui.KeyH)
+	click("色号")
 	app.Advance(time.Second)
 	click("从图取色")
 	app.ClickAt(float32(cx), float32(cy))
@@ -63,7 +63,7 @@ func TestScreenshotMaskAndColorPicker(t *testing.T) {
 	if e.choosingColor || e.ink != ui.RGB(ink.R, ink.G, ink.B) {
 		t.Fatalf("could not apply sampled color: %v", e.ink)
 	}
-	app.Key(0, ui.KeyH)
+	click("色号")
 	app.Advance(time.Second)
 	click("Hex")
 	app.Key(ui.Cmd, ui.KeyA)

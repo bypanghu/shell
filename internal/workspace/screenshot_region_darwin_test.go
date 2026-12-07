@@ -63,8 +63,8 @@ func TestScreenshotRegionCompose(t *testing.T) {
 	// The left display is 1x and offset up and left. A drag crosses into a 2x
 	// display, leaving one transparent corner above it and one below the left.
 	snapshots := []regionSnapshot{
-		{regionDisplay{1, regionRect{regionPoint{-2, 0}, regionSize{2, 2}}, 1}, first},
-		{regionDisplay{2, regionRect{regionPoint{0, -1}, regionSize{2, 2}}, 2}, second},
+		{regionDisplay: regionDisplay{1, regionRect{regionPoint{-2, 0}, regionSize{2, 2}}, 1}, image: first},
+		{regionDisplay: regionDisplay{2, regionRect{regionPoint{0, -1}, regionSize{2, 2}}, 2}, image: second},
 	}
 	single, err := composeRegion(q, snapshots, regionRect{regionPoint{-1, 1}, regionSize{1, 1}})
 	if err != nil || single == nil || single.Bounds() != image.Rect(0, 0, 1, 1) || single.RGBAAt(0, 0) != red {

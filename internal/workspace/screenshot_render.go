@@ -63,7 +63,9 @@ func (e *shotEditor) job(work func() func()) {
 		mygo.RunOnMain(func() {
 			if !win.IsDestroyed() {
 				finish()
-				win.Invalidate()
+				if !win.IsDestroyed() {
+					win.Invalidate()
+				}
 			}
 		})
 	}()
@@ -74,6 +76,14 @@ func (e *shotEditor) canExport() bool {
 }
 
 func (e *shotEditor) export(copyImage bool) {
+	e.exportWithClose(copyImage, false)
+}
+
+func (e *shotEditor) exportAndClose(copyImage bool) {
+	e.exportWithClose(copyImage, true)
+}
+
+func (e *shotEditor) exportWithClose(copyImage, closeAfter bool) {
 	if !e.canExport() {
 		return
 	}
@@ -103,6 +113,9 @@ func (e *shotEditor) export(copyImage bool) {
 				}
 			}
 			e.finish(status, err)
+			if closeAfter && saved && err == nil && e.closeWindow != nil {
+				e.closeWindow()
+			}
 		}
 	})
 }
@@ -138,4 +151,5 @@ func (e *shotEditor) finish(status string, err error) {
 	}
 	e.status = status
 	e.busy = false
+	e.refreshOverlay()
 }

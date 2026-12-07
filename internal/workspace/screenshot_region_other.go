@@ -5,9 +5,8 @@ package workspace
 import (
 	"context"
 	"errors"
-	"image"
 )
 
-func captureScreenshotRegion(context.Context, func(func())) (*image.RGBA, error) {
-	return nil, errors.New("区域截图仅支持 macOS")
+func runScreenshotOverlay(context.Context, bool, func(func()), mountShotOverlay) error {
+	return errors.New("截图仅支持 macOS")
 }

@@ -22,6 +22,10 @@ func (e *shotEditor) drawCropMask(p *ui.Painter, v shotViewport) {
 	if e.draft != nil && e.draft.tool == shotCrop {
 		keep = e.draft.rect().Intersect(b)
 	}
+	paintShotShade(p, v, b, keep)
+}
+
+func paintShotShade(p *ui.Painter, v shotViewport, b, keep image.Rectangle) {
 	shade := ui.RGBA(96, 96, 96, .1)
 	if keep.Empty() {
 		p.Fill(v.rect(b), shade, 0)

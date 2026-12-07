@@ -1,11 +1,6 @@
 package workspace
 
-import (
-	"image"
-	"image/color"
-
-	"github.com/egoist/mygo/ui"
-)
+import "github.com/egoist/mygo/ui"
 
 // A picker gesture can produce many intermediate colors. Only Apply changes
 // the drawing color and commits a single edit to the selected annotation.
@@ -34,20 +29,12 @@ func (e *shotEditor) sampleColorPointer(ev ui.InputEvent) bool {
 	if ev.Kind != ui.InputPointerUp || ev.Button != 0 {
 		return true
 	}
-	b := e.doc.bounds()
-	v := fitShot(e.size, b)
-	x, y := ev.X-v.left, ev.Y-v.top
-	if v.scale <= 0 || x < 0 || y < 0 {
+	pt, ok := e.viewport().samplePixel(ev.X, ev.Y)
+	if !ok {
 		return true
 	}
-	pt := b.Min.Add(image.Pt(int(x/v.scale), int(y/v.scale)))
-	if !pt.In(b) {
-		return true
-	}
-	// Read the annotated document, not the viewport with selection handles,
-	// scaled preview pixels or crop mask. Return to the picker for its HEX.
-	tile := e.doc.renderLayers(image.Rectangle{Min: pt, Max: pt.Add(image.Pt(1, 1))}, e.doc.current().layers, e.bitmaps)
-	rgb := color.NRGBAModel.Convert(tile.At(tile.Bounds().Min.X, tile.Bounds().Min.Y)).(color.NRGBA)
+	// Return to the picker with the composited document color staged.
+	rgb := e.compositedPixel(pt)
 	e.pendingColor = ui.Color{R: rgb.R, G: rgb.G, B: rgb.B, A: rgb.A}
 	e.samplingColor, e.choosingColor = false, true
 	e.colorZoom = zoomFromPoint(e.canvasOrigin.X+ev.X, e.canvasOrigin.Y+ev.Y)

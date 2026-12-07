@@ -13,22 +13,29 @@ import (
 
 type shotEditor struct {
 	shotColorPicker
-	win                      *mygo.Window
-	doc                      shotDocument
-	bitmaps                  shotBitmaps
-	exported                 int // last copied/saved history position; -1 if its branch was discarded
-	size                     ui.Rect
-	canvasOrigin             ui.Point
-	textZoom, discardZoom    dialogZoom
-	draft                    *shotEdit
-	drag                     *shotDrag
-	selected                 int
-	tool                     shotTool
-	ink                      ui.Color
-	weight                   int
-	status                   string
-	busy, typing, discarding bool
-	textValue, textProblem   string
+	shotPixelHUD
+	active                       *shotEditSurface
+	preview                      shotEditSurface
+	refreshSurfaces              func()
+	focusCanvas                  func()
+	hoverSurface, gestureSurface *shotEditSurface
+	hideControls                 bool
+	win                          *mygo.Window
+	doc                          shotDocument
+	bitmaps                      shotBitmaps
+	exported                     int // last copied/saved history position; -1 if its branch was discarded
+	size                         ui.Rect
+	canvasOrigin                 ui.Point
+	textZoom, discardZoom        dialogZoom
+	draft                        *shotEdit
+	drag                         *shotDrag
+	selected                     int
+	tool                         shotTool
+	ink                          ui.Color
+	weight                       int
+	status                       string
+	busy, typing, discarding     bool
+	textValue, textProblem       string
 
 	// Native destinations in production; tests can exercise the same export
 	// without writing the real clipboard or displaying a save dialog.
@@ -43,43 +50,24 @@ func newShotEditor(img *image.RGBA) *shotEditor {
 	return e
 }
 
-func (w *workspace) openScreenshotEditor(img *image.RGBA) {
-	e := newShotEditor(img)
-	e.outputOptions = func() config.ScreenshotOutput { return w.settings.ScreenshotOutput }
-	win := mygo.NewWindow(mygo.WindowOptions{Title: "编辑截图", Width: 960, Height: 680, MinWidth: 720, MinHeight: 400, Content: ui.View(func(c *ui.Context) {
-		w.themeFrame(c)
-		e.view(c)
-	})})
-	if win == nil || win.IsDestroyed() {
-		w.notify("无法打开截图编辑窗口")
-		return
+func (e *shotEditor) shortcuts(c *ui.Context, surface *shotEditSurface) {
+	if !e.typing && !e.discarding && !e.choosingColor {
+		c.OnShortcut(0, ui.KeyH, func() {
+			// The key window and the screen under the pointer need not coincide.
+			hover := e.hoverSurface
+			if hover == nil {
+				hover = surface
+			}
+			e.bindSurface(hover)
+			e.copyHoveredHEX(&hover.pixelPointer)
+		})
 	}
-	e.win = win
-	e.closeWindow = win.Destroy // user closes are intercepted; an accepted close isn't
-	e.deliver = e.deliverPNG
-	if w.shots.editors == nil {
-		w.shots.editors = map[*mygo.Window]struct{}{}
-	}
-	w.shots.editors[win] = struct{}{}
-	win.OnClose(func(ev *mygo.CloseEvent) { ev.PreventDefault(); e.close(); win.Invalidate() })
-	win.OnBlur(func() {
-		if e.drag != nil || e.draft != nil && !e.typing || e.samplingColor {
-			e.cancel()
-			win.Invalidate()
-		}
-	})
-	win.OnClosed(func() { delete(w.shots.editors, win) })
-	win.Focus()
-}
-
-func (e *shotEditor) view(c *ui.Context) {
-	theme := c.Theme()
 	if e.samplingColor {
 		c.OnShortcut(0, ui.KeyEscape, e.cancelSampling)
 	}
 	if !e.typing && !e.discarding && !e.choosingColor && !e.samplingColor {
 		c.OnShortcut(0, ui.KeyV, func() { e.selectTool(shotSelect) })
-		c.OnShortcut(0, ui.KeyH, e.pickColor)
+		c.OnShortcut(0, ui.KeyTab, func() { e.hideControls = !e.hideControls; e.refreshOverlay() })
 		if _, ok := e.selectedAnnotation(); ok {
 			c.OnShortcut(0, ui.KeyDelete, e.deleteAnnotation)
 			c.OnShortcut(0, ui.KeyBackspace, e.deleteAnnotation)
@@ -88,58 +76,14 @@ func (e *shotEditor) view(c *ui.Context) {
 		c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() { e.step(1) })
 		c.OnShortcut(ui.Cmd, ui.KeyC, func() { e.export(true) })
 		c.OnShortcut(ui.Cmd, ui.KeyS, func() { e.export(false) })
+		c.OnShortcut(0, ui.KeyEnter, func() { e.exportAndClose(true) })
 		c.OnShortcut(0, ui.KeyEscape, func() {
 			if e.draft != nil || e.drag != nil {
 				e.cancel()
-			} else if _, ok := e.selectedAnnotation(); ok && !e.busy {
-				e.selected = 0
 			} else {
 				e.close()
 			}
 		})
-	}
-	ui.Column(c).Grow(1).Background(theme.Background).Children(func() {
-		e.toolbar(c)
-		cursor := ui.CursorCrosshair
-		if e.tool == shotSelect && !e.samplingColor {
-			cursor = ui.CursorDefault
-			if e.drag != nil {
-				cursor = ui.CursorGrabbing
-			}
-		}
-		ui.Box(c).Grow(1).MinHeight(0).Margin(12, 16).Cursor(cursor).Label("截图画布").Key("shot-canvas").
-			HandleInput(e.pointer).Draw(func(p *ui.Painter, r ui.Rect) {
-			e.size = ui.Rect{W: r.W, H: r.H}
-			e.canvasOrigin = ui.Point{X: r.X, Y: r.Y}
-			if r.W <= 0 || r.H <= 0 {
-				return
-			}
-			v := fitShot(r, e.doc.bounds())
-			v.left += r.X
-			v.top += r.Y
-			draft := e.draft
-			if e.typing {
-				draft = nil
-			}
-			e.doc.draw(p, v, draft, e.movedAnnotation(), e.bitmaps)
-			e.drawCropMask(p, v)
-			e.drawAnnotationSelection(p, v)
-		})
-		ui.Row(c).PaddingX(16).Gap(16).Children(func() {
-			ui.Text(c, e.dimensions()).TextColor(theme.TextMuted)
-			ui.Spacer(c)
-			ui.Text(c, e.instructions()).TextColor(theme.TextMuted)
-		})
-		e.options(c)
-	})
-	if e.typing {
-		e.textDialog(c.Key("screenshot text dialog"))
-	}
-	if e.discarding {
-		e.discardDialog(c.Key("screenshot discard dialog"))
-	}
-	if e.choosingColor {
-		e.colorDialog(c.Key("shot-color-dialog"))
 	}
 }
 
@@ -188,13 +132,9 @@ func (e *shotEditor) close() {
 		return
 	}
 	e.cancelSampling()
-	if e.doc.cursor == e.exported && !e.typing && e.draft == nil && e.drag == nil {
-		if e.closeWindow != nil {
-			e.closeWindow()
-		}
-	} else {
-		e.discardZoom = dialogZoom{}
-		e.discarding = true
+	e.cancel()
+	if e.closeWindow != nil {
+		e.closeWindow()
 	}
 }
 
@@ -225,7 +165,7 @@ func (e *shotEditor) begin(x, y float32) bool {
 	if e.busy || e.draft != nil || e.discarding {
 		return false
 	}
-	v := fitShot(e.size, e.doc.bounds())
+	v := e.viewport()
 	pos, inside := v.pixel(x, y)
 	if !inside {
 		return false
@@ -256,7 +196,7 @@ func (e *shotEditor) pointer(ev ui.InputEvent) bool {
 		}
 		if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 			r := e.doc.current()
-			v := fitShot(e.size, r.bounds)
+			v := e.viewport()
 			if pos, inside := v.pixel(ev.X, ev.Y); inside {
 				if m := r.annotation(r.hitAnnotation(pos, v.scale)); m != nil && m.tool == shotText {
 					return e.selectionPointer(ev)
@@ -275,7 +215,7 @@ func (e *shotEditor) pointer(ev ui.InputEvent) bool {
 		}
 		if m.tool == shotText {
 			if ev.Kind == ui.InputPointerUp {
-				if _, inside := fitShot(e.size, e.doc.bounds()).pixel(ev.X, ev.Y); inside {
+				if _, inside := e.viewport().pixel(ev.X, ev.Y); inside {
 					e.typing = true
 				} else {
 					e.cancel()
@@ -283,7 +223,7 @@ func (e *shotEditor) pointer(ev ui.InputEvent) bool {
 			}
 			return true
 		}
-		pos, _ := fitShot(e.size, e.doc.bounds()).pixel(ev.X, ev.Y)
+		pos, _ := e.viewport().pixel(ev.X, ev.Y)
 		if m.tool == shotPen && pos != m.to {
 			m.points = append(m.points, pos)
 		}
@@ -376,26 +316,110 @@ func (e *shotEditor) addText() {
 	e.cancel()
 }
 
+func (e *shotEditor) needsColor() bool {
+	m, selected := e.selectedAnnotation()
+	if selected {
+		return m.tool != shotBlur && m.tool != shotCover
+	}
+	return e.tool != shotCrop && e.tool != shotCover && e.tool != shotBlur && e.tool != shotSelect
+}
+
+func (e *shotEditor) needsWeight() bool {
+	return e.tool != shotCrop && e.tool != shotCover && e.tool != shotSelect
+}
+
+func (e *shotEditor) toolbarWidth() float32 {
+	_, selected := e.selectedAnnotation()
+	colorOn, weightOn := e.needsColor(), e.needsWeight()
+	w := float32(420)
+	if colorOn {
+		w += 169
+	}
+	if weightOn {
+		w += 81
+	}
+	if selected {
+		w += 31
+	}
+	if colorOn || weightOn || selected {
+		w += 4
+	}
+	return w
+}
+
 func (e *shotEditor) toolbar(c *ui.Context) {
-	ui.Row(c).AlignItems(ui.Center).Padding(10, 16).Gap(4).Background(c.Theme().Surface).Children(func() {
+	theme := c.Theme()
+	ui.Row(c).AlignItems(ui.Center).Padding(0, 8).Gap(3).Children(func() {
 		for _, t := range shotTools {
-			b := ui.ButtonBase(c).Key(t.tool).Label(string(t.tool)).Height(34).PaddingX(6).Gap(4).Radius(c.Theme().Radius).AlignItems(ui.Center).Disabled(e.busy)
+			tip := string(t.tool)
 			if t.tool == shotSelect {
-				b.Tooltip("选择 V")
+				tip = "选择 V"
 			}
+			b := ui.ButtonBase(c).Key(t.tool).Label(string(t.tool)).Tooltip(tip).Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Disabled(e.busy)
 			if e.tool == t.tool {
-				b.Background(c.Theme().SurfacePressed).TextColor(c.Theme().Accent).Selected(true)
+				b.Background(theme.Accent).TextColor(theme.AccentText).Selected(true)
 			} else {
-				applyControlFeedback(b, c.Theme(), false)
+				b.TextColor(theme.Text)
+				applyControlFeedback(b, theme, false)
 			}
 			b.Children(func() {
 				if t.icon != nil {
 					ui.Icon(c, t.icon).Size(16, 16)
 				}
-				ui.Text(c, string(t.tool))
-			}).OnClick(func() { e.selectTool(t.tool) })
+			}).OnClick(func() { e.selectTool(t.tool); e.refocusCanvas() })
 		}
-		ui.Spacer(c)
+
+		m, selected := e.selectedAnnotation()
+		colorOn, weightOn := e.needsColor(), e.needsWeight()
+		if colorOn || weightOn || selected {
+			ui.Box(c).Width(1).Height(18).Background(theme.Border)
+		}
+		if colorOn {
+			ink := e.ink
+			if selected && m.tool != shotBlur && m.tool != shotCover {
+				ink = m.color
+			}
+			for _, swatch := range []struct{ name, hex string }{{"红色", "#ef4444"}, {"黄色", "#facc15"}, {"绿色", "#16a34a"}, {"蓝色", "#2563eb"}, {"黑色", "#000000"}, {"白色", "#ffffff"}} {
+				color := ui.Hex(swatch.hex)
+				b := ui.ButtonBase(c).Key(swatch.name).Label(swatch.name).Tooltip(swatch.name).Size(20, 24).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Selected(ink == color).Disabled(e.busy || e.samplingColor)
+				if ink == color {
+					b.Border(2, theme.Focus)
+				} else {
+					applyControlFeedback(b, theme, false)
+				}
+				b.Children(func() { ui.Box(c).Size(12, 12).Radius(6).Background(color).Border(1, theme.Border) }).OnClick(func() { e.setAnnotationColor(color); e.refocusCanvas() })
+			}
+			cb := ui.ButtonBase(c).Key("pick-color").Label("色号").Tooltip("选择标注色号").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Disabled(e.busy || e.drag != nil || e.samplingColor)
+			applyControlFeedback(cb, theme, false)
+			cb.Children(func() {
+				ui.Box(c).Size(16, 16).Radius(4).Background(ink).Border(1, theme.Border)
+			}).OnClick(e.pickColor)
+		}
+		if weightOn {
+			labels := []string{"细", "中", "粗"}
+			if e.tool == shotText {
+				labels = []string{"小", "中", "大"}
+			} else if e.tool == shotBlur {
+				labels = []string{"弱", "中", "强"}
+			}
+			for i, label := range labels {
+				b := ui.ButtonBase(c).Key("weight-" + label).Label(label).Tooltip(label).Size(24, 24).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Selected(e.weight == i).Disabled(e.busy)
+				if e.weight == i {
+					b.Background(theme.SurfacePressed).TextColor(theme.Accent)
+				} else {
+					b.TextColor(theme.Text)
+					applyControlFeedback(b, theme, false)
+				}
+				b.Children(func() { ui.Text(c, label).FontSize(12) }).OnClick(func() { e.weight = i; e.refocusCanvas() })
+			}
+		}
+		if selected {
+			db := ui.ButtonBase(c).Key("delete-annotation").Label("删除标注").Tooltip("删除标注 · Delete").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Disabled(e.busy || e.drag != nil || e.samplingColor)
+			applyControlFeedback(db, theme, false)
+			db.Children(func() { ui.Icon(c, shotDeleteIcon).Size(16, 16).TextColor(theme.Danger) }).OnClick(func() { e.deleteAnnotation(); e.refocusCanvas() })
+		}
+
+		ui.Box(c).Width(1).Height(18).Background(theme.Border)
 		for _, a := range []struct {
 			label string
 			delta int
@@ -405,55 +429,23 @@ func (e *shotEditor) toolbar(c *ui.Context) {
 			if a.delta > 0 {
 				help = a.label + " " + screenshotShortcutLabel("shift+"+shotUndoKey())
 			}
-			b := ui.ButtonBase(c).Key(a.delta).Label(a.label).Tooltip(help).Size(32, 32).Radius(c.Theme().Radius).AlignItems(ui.Center).Justify(ui.Center).
+			b := ui.ButtonBase(c).Key(a.label).Label(a.label).Tooltip(help).Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).
 				Disabled(e.busy || e.doc.cursor+a.delta < 0 || e.doc.cursor+a.delta > len(e.doc.history))
-			applyControlFeedback(b, c.Theme(), false)
-			b.Children(func() { ui.Icon(c, a.icon).Size(16, 16) }).OnClick(func() { e.step(a.delta) })
+			applyControlFeedback(b, theme, false)
+			b.Children(func() { ui.Icon(c, a.icon).Size(16, 16).TextColor(theme.Text) }).OnClick(func() { e.step(a.delta); e.refocusCanvas() })
 		}
+
+		sb := ui.ButtonBase(c).Key("save-png").Label("保存 PNG…").Tooltip("保存 PNG").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Disabled(!e.canExport())
+		applyControlFeedback(sb, theme, false)
+		sb.Children(func() { ui.Icon(c, shotSaveIcon).Size(16, 16).TextColor(theme.Text) }).OnClick(func() { e.export(false); e.refocusCanvas() })
+
+		cp := ui.ButtonBase(c).Key("copy-png").Label("复制图片").Tooltip("复制图片 · Enter").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Background(theme.Accent).TextColor(theme.AccentText).Disabled(!e.canExport())
+		cp.Children(func() { ui.Icon(c, shotCopyIcon).Size(16, 16) }).OnClick(func() { e.export(true); e.refocusCanvas() })
 	})
 }
 
-func (e *shotEditor) options(c *ui.Context) {
-	theme := c.Theme()
-	ui.Row(c).Padding(12, 16).AlignItems(ui.Center).Gap(4).Children(func() {
-		m, selected := e.selectedAnnotation()
-		ink := e.ink
-		if selected && m.tool != shotBlur && m.tool != shotCover {
-			ink = m.color
-		}
-		if e.tool != shotCrop && e.tool != shotCover && e.tool != shotBlur && (!selected || m.tool != shotCover && m.tool != shotBlur) {
-			for _, swatch := range []struct{ name, hex string }{{"红色", "#ef4444"}, {"黄色", "#facc15"}, {"绿色", "#16a34a"}, {"蓝色", "#2563eb"}, {"黑色", "#000000"}, {"白色", "#ffffff"}} {
-				color := ui.Hex(swatch.hex)
-				b := ui.ButtonBase(c).Key(swatch.name).Label(swatch.name).Tooltip(swatch.name).Size(26, 26).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Selected(ink == color).Disabled(e.busy || e.samplingColor)
-				if ink == color {
-					b.Border(2, theme.Focus)
-				} else {
-					applyControlFeedback(b, theme, false)
-				}
-				b.Children(func() { ui.Box(c).Size(16, 16).Radius(8).Background(color).Border(1, theme.Border) }).OnClick(func() { e.setAnnotationColor(color) })
-			}
-		}
-		ui.Button(c, "色号").Height(30).Tooltip("选择色号 H").Disabled(e.busy || e.drag != nil || e.samplingColor).OnClick(e.pickColor)
-		if selected {
-			ui.Button(c, "删除标注").Height(30).Disabled(e.busy || e.drag != nil || e.samplingColor).OnClick(e.deleteAnnotation)
-		}
-		if e.tool != shotCrop && e.tool != shotCover && e.tool != shotSelect {
-			labels := []string{"细", "中", "粗"}
-			if e.tool == shotText {
-				labels = []string{"小", "中", "大"}
-			} else if e.tool == shotBlur {
-				labels = []string{"弱", "中", "强"}
-			}
-			for i, label := range labels {
-				b := ui.Button(c, label).Key(i).Height(30).Selected(e.weight == i).Disabled(e.busy)
-				if e.weight == i {
-					b.Background(theme.SurfacePressed).TextColor(theme.Accent)
-				}
-				b.OnClick(func() { e.weight = i })
-			}
-		}
-		ui.Spacer(c)
-		ui.Button(c, "保存 PNG…").Disabled(!e.canExport()).OnClick(func() { e.export(false) })
-		ui.PrimaryButton(c, "复制图片").Disabled(!e.canExport()).OnClick(func() { e.export(true) })
-	})
+func (e *shotEditor) refocusCanvas() {
+	if e.focusCanvas != nil {
+		e.focusCanvas()
+	}
 }

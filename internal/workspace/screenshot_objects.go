@@ -152,6 +152,7 @@ func (e *shotEditor) selectTool(tool shotTool) {
 	if tool != shotSelect {
 		e.selected = 0
 	}
+	e.refreshOverlay()
 }
 
 func (e *shotEditor) selectionPointer(ev ui.InputEvent) bool {
@@ -159,7 +160,7 @@ func (e *shotEditor) selectionPointer(ev ui.InputEvent) bool {
 		return false
 	}
 	r := e.doc.current()
-	v := fitShot(e.size, r.bounds)
+	v := e.viewport()
 	pos, inside := v.pixel(ev.X, ev.Y)
 	switch ev.Kind {
 	case ui.InputPointerDown:

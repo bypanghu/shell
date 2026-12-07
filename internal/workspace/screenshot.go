@@ -2,13 +2,6 @@ package workspace
 
 import (
 	"context"
-	"fmt"
-	"image"
-	"image/draw"
-	"image/png"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -22,10 +15,9 @@ type screenshotState struct {
 	shortcutPlatform screenshotShortcutPlatform
 	recording        string
 	closed           bool
-	pending          func() // cancels a capture queued while the menu dismisses
-	cancel           context.CancelFunc
-	dismissRegion    func() // tears down the active native picker on the UI thread
-	editors          map[*mygo.Window]struct{}
+	pending          func()             // cancels a capture queued while the menu dismisses
+	cancel           context.CancelFunc // active until capture, selection, and editing have ended
+	dismissOverlay   func()             // synchronous native teardown during workspace shutdown
 }
 
 var shotCameraIcon, _ = ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4H10L8 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-4z"/><circle cx="12" cy="13" r="3"/></svg>`))
@@ -89,11 +81,12 @@ func (w *workspace) takeScreenshotWithPermission(region bool, requestPermission 
 	} // a menu capture is already queued
 	ctx, cancel := context.WithCancel(context.Background())
 	w.shots.cancel = cancel
-	// Prompt as the app (not as the child process). MyGo's CapturePage
-	// captures app content only, not the desktop.
 	if err := requestPermission(); err != nil {
 		cancel()
 		w.shots.cancel = nil
+		if w.closed || w.shots.closed {
+			return
+		}
 		if w.win != nil {
 			w.win.Focus()
 		}
@@ -102,26 +95,17 @@ func (w *workspace) takeScreenshotWithPermission(region bool, requestPermission 
 	}
 	go func() {
 		defer cancel()
-		var img *image.RGBA
-		var err error
-		if region {
-			img, err = captureScreenshotRegion(ctx, func(dismiss func()) { w.shots.dismissRegion = dismiss })
-		} else {
-			img, err = captureScreenshot(ctx)
-		}
+		err := runScreenshotOverlay(ctx, region, func(dismiss func()) {
+			w.shots.dismissOverlay = dismiss
+		}, w.mountScreenshotOverlayEditor)
 		mygo.RunOnMain(func() {
 			w.shots.cancel = nil
-			w.shots.dismissRegion = nil
-			if w.closed || w.shots.closed {
-				return
-			}
-			if err != nil {
+			w.shots.dismissOverlay = nil
+			if err != nil && !w.closed && !w.shots.closed {
 				if w.win != nil {
 					w.win.Focus()
 				}
 				w.notify("截图失败：" + err.Error())
-			} else if img != nil {
-				w.openScreenshotEditor(img)
 			}
 		})
 	}()
@@ -137,46 +121,10 @@ func (w *workspace) closeScreenshots() {
 		w.shots.cancel()
 		w.shots.cancel = nil
 	}
-	if w.shots.dismissRegion != nil {
-		w.shots.dismissRegion()
-		w.shots.dismissRegion = nil
+	if dismiss := w.shots.dismissOverlay; dismiss != nil {
+		w.shots.dismissOverlay = nil
+		dismiss()
 	}
 	w.shots.recording = ""
 	w.shots.hotKeys.unbind(w.screenshotShortcutPlatform())
-	for win := range w.shots.editors {
-		win.Destroy()
-	}
-	clear(w.shots.editors)
-}
-
-// Keep the unedited PNG in a private directory, never on the desktop.
-func captureScreenshot(ctx context.Context) (*image.RGBA, error) {
-	dir, err := os.MkdirTemp("", "shell-capture-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "screen.png")
-	output, err := exec.CommandContext(ctx, "/usr/sbin/screencapture", "-x", "-t", "png", "-m", path).CombinedOutput()
-	if err != nil {
-		if len(output) == 0 {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %s", err, output)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	img, err := png.Decode(f)
-	if err != nil {
-		return nil, err
-	}
-	if rgba, ok := img.(*image.RGBA); ok {
-		return rgba, nil
-	}
-	rgba := image.NewRGBA(img.Bounds())
-	draw.Draw(rgba, rgba.Bounds(), img, img.Bounds().Min, draw.Src)
-	return rgba, nil
 }

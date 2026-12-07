@@ -1,13 +1,11 @@
 package workspace
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"sync"
 
 	"github.com/ebitengine/purego/objc"
-	"github.com/egoist/mygo"
 )
 
 const (
@@ -19,6 +17,8 @@ const (
 	regionIgnoresCycle           = 1 << 6
 	regionFullScreenAuxiliary    = 1 << 8
 	regionCanJoinAllApplications = 1 << 18
+	regionCollectionBehavior     = regionCanJoinAllSpaces | regionTransient | regionIgnoresCycle | regionFullScreenAuxiliary | regionCanJoinAllApplications
+	regionNoWindowAnimation      = 2
 	regionMaskGray               = 96.0 / 255
 	regionMaskOpacity            = 0.10
 	regionEventLeftDown          = 1
@@ -45,52 +45,19 @@ type regionOverlay struct {
 }
 
 type regionPicker struct {
-	overlays  []regionOverlay
-	result    chan regionRect
-	keyPanel  objc.ID
-	monitor   objc.ID
-	observers []objc.ID
-	cursor    objc.ID
-	anchor    regionPoint
-	dragging  bool
-	finished  bool
+	regionPixelHUD
+	overlays   []regionOverlay
+	selectRect func(regionRect)
+	dismiss    func()
+	monitor    objc.ID
+	keyWatcher objc.ID
+	cursor     objc.ID
+	anchor     regionPoint
+	dragging   bool
+	selected   bool
 }
 
-// setDismiss exposes synchronous teardown to workspace shutdown. All AppKit
-// objects, callbacks, and picker state are confined to the main thread.
-func selectScreenshotRegion(ctx context.Context, snapshots []regionSnapshot, setDismiss func(func())) (regionRect, error) {
-	p := &regionPicker{result: make(chan regionRect, 1)}
-	var err error
-	mygo.RunOnMain(func() {
-		if ctx.Err() != nil {
-			return
-		}
-		defer regionAutoreleasePool()()
-		if !slices.EqualFunc(listRegionDisplays(), snapshots, func(display regionDisplay, snapshot regionSnapshot) bool {
-			return display == snapshot.regionDisplay
-		}) {
-			err = errors.New("显示器配置已改变，请重新截图")
-			return
-		}
-		setDismiss(func() { p.finish(regionRect{}) })
-		err = p.present(snapshots)
-		if err != nil {
-			p.finish(regionRect{})
-		}
-	})
-	if err != nil {
-		return regionRect{}, err
-	}
-	select {
-	case selection := <-p.result:
-		return selection, nil
-	case <-ctx.Done():
-		mygo.RunOnMain(func() { p.finish(regionRect{}) })
-		return regionRect{}, nil
-	}
-}
-
-func (p *regionPicker) present(snapshots []regionSnapshot) error {
+func (p *regionPicker) prepare(snapshots []regionSnapshot) error {
 	cls, err := loadRegionPanelClass()
 	if err != nil {
 		return err
@@ -98,19 +65,27 @@ func (p *regionPicker) present(snapshots []regionSnapshot) error {
 	colors := regionClass("NSColor")
 	shade := colors.Send(objc.RegisterName("colorWithSRGBRed:green:blue:alpha:"), regionMaskGray, regionMaskGray, regionMaskGray, regionMaskOpacity).Send(objc.RegisterName("CGColor"))
 	accent := colors.Send(objc.RegisterName("controlAccentColor")).Send(objc.RegisterName("CGColor"))
-	nsevent := regionClass("NSEvent")
-	mouse := objc.Send[regionPoint](nsevent, objc.RegisterName("mouseLocation"))
 	for _, snapshot := range snapshots {
-		overlay, err := makeRegionOverlay(objc.ID(cls), snapshot, shade, accent)
+		overlay, err := p.makeRegionOverlay(objc.ID(cls), snapshot, shade, accent)
 		if err != nil {
 			return err
 		}
 		p.overlays = append(p.overlays, overlay)
-		if p.keyPanel == 0 || overlay.frame.contains(mouse) {
-			p.keyPanel = overlay.panel
+	}
+	return nil
+}
+
+func (p *regionPicker) present(initial regionRect) error {
+	nsevent := regionClass("NSEvent")
+	mouse := objc.Send[regionPoint](nsevent, objc.RegisterName("mouseLocation"))
+	keyPanel := p.overlays[0].panel
+	for _, overlay := range p.overlays {
+		if overlay.frame.contains(mouse) {
+			keyPanel = overlay.panel
+			break
 		}
 	}
-	p.redraw(regionRect{})
+	p.redraw(initial)
 
 	const eventMask = uint64(1<<regionEventLeftDown | 1<<regionEventLeftUp | 1<<regionEventRightDown | 1<<regionEventMouseMoved | 1<<regionEventLeftDragged | 1<<regionEventKeyDown | 1<<regionEventCursorUpdate)
 	monitor := objc.NewBlock(func(_ objc.Block, event objc.ID) objc.ID { return p.event(event) })
@@ -123,20 +98,21 @@ func (p *regionPicker) present(snapshots []regionSnapshot) error {
 	for _, overlay := range p.overlays {
 		overlay.panel.Send(objc.RegisterName("orderFrontRegardless"))
 	}
-	p.keyPanel.Send(objc.RegisterName("makeKeyWindow"))
-	if !objc.Send[bool](p.keyPanel, objc.RegisterName("isKeyWindow")) {
+	keyPanel.Send(objc.RegisterName("makeKeyWindow"))
+	if !objc.Send[bool](keyPanel, objc.RegisterName("isKeyWindow")) {
 		return errors.New("无法聚焦区域截图窗口")
 	}
-	p.cursor = regionClass("NSCursor").Send(objc.RegisterName("crosshairCursor"))
-	p.cursor.Send(objc.RegisterName("push"))
-	// Do not leave an overlay trapping input when another app or Space takes
-	// key focus, or when displays are rearranged while the user is selecting.
-	p.observe("NSWindowDidResignKeyNotification", p.keyPanel)
-	p.observe("NSApplicationDidChangeScreenParametersNotification", 0)
+	// The frozen backdrops relinquish keyboard ownership only on edit handoff.
+	p.keyWatcher = observeRegionNotification(notificationCenter(), "NSWindowDidResignKeyNotification", keyPanel, p.dismiss)
+	if initial.empty() {
+		p.cursor = regionClass("NSCursor").Send(objc.RegisterName("crosshairCursor"))
+		p.cursor.Send(objc.RegisterName("push"))
+		p.updatePixel(mouse)
+	}
 	return nil
 }
 
-func makeRegionOverlay(cls objc.ID, snapshot regionSnapshot, shade, accent objc.ID) (regionOverlay, error) {
+func (p *regionPicker) makeRegionOverlay(cls objc.ID, snapshot regionSnapshot, shade, accent objc.ID) (regionOverlay, error) {
 	frame := snapshot.frame
 	panel := cls.Send(objc.RegisterName("alloc")).Send(objc.RegisterName("initWithContentRect:styleMask:backing:defer:"), frame, uint(regionNonactivatingPanel), uint(regionBackingBuffered), false)
 	if panel == 0 {
@@ -147,8 +123,7 @@ func makeRegionOverlay(cls objc.ID, snapshot regionSnapshot, shade, accent objc.
 	panel.Send(objc.RegisterName("setMovable:"), false)
 	panel.Send(objc.RegisterName("setHasShadow:"), false)
 	panel.Send(objc.RegisterName("setAcceptsMouseMovedEvents:"), true)
-	panel.Send(objc.RegisterName("setLevel:"), regionScreenSaverLevel)
-	panel.Send(objc.RegisterName("setCollectionBehavior:"), uint(regionCanJoinAllSpaces|regionTransient|regionIgnoresCycle|regionFullScreenAuxiliary|regionCanJoinAllApplications))
+	configureRegionPanel(panel, regionScreenSaverLevel)
 	panel.Send(objc.RegisterName("setFrame:display:"), frame, false)
 
 	// The frozen image never changes. Move the shade and outline layers to
@@ -174,14 +149,24 @@ func makeRegionOverlay(cls objc.ID, snapshot regionSnapshot, shade, accent objc.
 	overlay.outline.Send(objc.RegisterName("setBorderWidth:"), 1.0)
 	overlay.outline.Send(objc.RegisterName("setBorderColor:"), accent)
 	imageLayer.Send(objc.RegisterName("addSublayer:"), overlay.outline)
+	p.addPixelOverlay(imageLayer, frame, snapshot.scale, snapshot.pixels)
 	return overlay, nil
 }
 
-func (p *regionPicker) observe(name string, object objc.ID) {
-	center := regionClass("NSNotificationCenter").Send(objc.RegisterName("defaultCenter"))
-	callback := objc.NewBlock(func(_ objc.Block, _ objc.ID) { p.finish(regionRect{}) })
+func configureRegionPanel(panel objc.ID, level int) {
+	panel.Send(objc.RegisterName("setAnimationBehavior:"), regionNoWindowAnimation)
+	panel.Send(objc.RegisterName("setLevel:"), level)
+	panel.Send(objc.RegisterName("setCollectionBehavior:"), uint(regionCollectionBehavior))
+}
+
+func notificationCenter() objc.ID {
+	return regionClass("NSNotificationCenter").Send(objc.RegisterName("defaultCenter"))
+}
+
+func observeRegionNotification(center objc.ID, name string, object objc.ID, action func()) objc.ID {
+	callback := objc.NewBlock(func(_ objc.Block, _ objc.ID) { action() })
 	defer callback.Release()
-	p.observers = append(p.observers, center.Send(objc.RegisterName("addObserverForName:object:queue:usingBlock:"), regionString(name), object, objc.ID(0), callback))
+	return center.Send(objc.RegisterName("addObserverForName:object:queue:usingBlock:"), regionString(name), object, objc.ID(0), callback)
 }
 
 func (p *regionPicker) redraw(selection regionRect) {
@@ -211,28 +196,41 @@ func (p *regionPicker) event(event objc.ID) objc.ID {
 	kind := objc.Send[uint](event, objc.RegisterName("type"))
 	window := event.Send(objc.RegisterName("window"))
 	inside := slices.ContainsFunc(p.overlays, func(o regionOverlay) bool { return window == o.panel })
-	if p.finished || (!inside && !(p.dragging && (kind == regionEventLeftDragged || kind == regionEventLeftUp))) {
+	if !inside && !(p.dragging && (kind == regionEventLeftDragged || kind == regionEventLeftUp)) {
 		return event
 	}
 	switch kind {
 	case regionEventKeyDown:
-		if objc.Send[uint16](event, objc.RegisterName("keyCode")) == regionKeyEscape {
-			p.finish(regionRect{})
+		switch objc.Send[uint16](event, objc.RegisterName("keyCode")) {
+		case regionKeyEscape:
+			p.dismiss()
+		case regionKeyH:
+			if !p.selected {
+				p.copyPixel(event)
+			}
 		}
 	case regionEventRightDown:
-		p.finish(regionRect{})
+		p.dismiss()
 	case regionEventCursorUpdate, regionEventMouseMoved:
-		p.cursor.Send(objc.RegisterName("set"))
+		if !p.selected {
+			p.cursor.Send(objc.RegisterName("set"))
+			p.updatePixel(regionEventPoint(event, window))
+		}
 	case regionEventLeftDown:
-		p.anchor = regionEventPoint(event, window)
-		p.dragging = true
+		if !p.selected {
+			p.anchor = regionEventPoint(event, window)
+			p.dragging = true
+			p.updatePixel(p.anchor)
+		}
 	case regionEventLeftDragged:
 		if p.dragging {
-			p.redraw(regionRectBetween(p.anchor, regionEventPoint(event, window)))
+			pos := regionEventPoint(event, window)
+			p.redraw(regionRectBetween(p.anchor, pos))
+			p.updatePixel(pos)
 		}
 	case regionEventLeftUp:
 		if p.dragging {
-			p.finish(regionRectBetween(p.anchor, regionEventPoint(event, window)))
+			p.confirm(regionRectBetween(p.anchor, regionEventPoint(event, window)))
 		}
 	}
 	return 0 // Do not pass the selection gesture or Esc to the rest of the app.
@@ -246,25 +244,49 @@ func regionEventPoint(event, window objc.ID) regionPoint {
 	return objc.Send[regionPoint](window, objc.RegisterName("convertPointToScreen:"), local)
 }
 
-func (p *regionPicker) finish(selection regionRect) {
-	if p.finished {
+func (p *regionPicker) confirm(selection regionRect) {
+	if p.selected {
 		return
 	}
-	p.finished = true
-	center := regionClass("NSNotificationCenter").Send(objc.RegisterName("defaultCenter"))
-	for _, observer := range p.observers {
-		center.Send(objc.RegisterName("removeObserver:"), observer)
+	if selection.empty() {
+		p.dismiss()
+		return
+	}
+	p.selected, p.dragging = true, false
+	p.redraw(selection)
+	p.hidePixel()
+	p.releaseCursor()
+	p.selectRect(selection)
+}
+
+func (p *regionPicker) releaseCursor() {
+	if p.cursor != 0 {
+		p.cursor.Send(objc.RegisterName("pop"))
+		p.cursor = 0
+	}
+}
+
+// Remove picker-specific input before giving a MyGo window focus. The frozen
+// panels themselves stay on screen until the whole editor session ends.
+func (p *regionPicker) releaseInput() {
+	if p.keyWatcher != 0 {
+		notificationCenter().Send(objc.RegisterName("removeObserver:"), p.keyWatcher)
+		p.keyWatcher = 0
 	}
 	if p.monitor != 0 {
 		regionClass("NSEvent").Send(objc.RegisterName("removeMonitor:"), p.monitor)
+		p.monitor = 0
 	}
-	if p.cursor != 0 {
-		p.cursor.Send(objc.RegisterName("pop"))
-	}
+	p.releaseCursor()
+}
+
+func (p *regionPicker) close() {
+	p.releaseInput()
+	p.clearPixel()
 	for _, overlay := range p.overlays {
 		overlay.panel.Send(objc.RegisterName("close"))
 		releaseRegionObject(overlay.panel)
 	}
 	p.overlays = nil
-	p.result <- selection
+	p.selectRect, p.dismiss = nil, nil
 }

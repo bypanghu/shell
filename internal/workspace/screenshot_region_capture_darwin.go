@@ -12,7 +12,6 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
-	"github.com/egoist/mygo"
 )
 
 const regionSnapshotTimeout = 15 * time.Second
@@ -25,7 +24,8 @@ type regionDisplay struct {
 
 type regionSnapshot struct {
 	regionDisplay
-	image objc.ID // retained CGImageRef, released after the picker and crop
+	image  objc.ID     // retained CGImageRef, released after overlay teardown
+	pixels *image.RGBA // read-only, display-native sRGB for the picker/editor HUD
 }
 
 func regionClass(name string) objc.ID { return objc.ID(objc.GetClass(name)) }
@@ -46,6 +46,8 @@ func regionAutoreleasePool() func() {
 
 // Active screens, including negative desktop coordinates. Mirrored screens
 // sharing identical frames represent one logical display to the selector.
+// Apple orders the primary (menu bar) display first in NSScreen.screens;
+// NSScreen.mainScreen would instead follow the currently focused window.
 func listRegionDisplays() []regionDisplay {
 	screens := regionClass("NSScreen").Send(objc.RegisterName("screens"))
 	numberKey := regionString("NSScreenNumber")
@@ -70,6 +72,8 @@ type regionQuartz struct {
 	retain             func(objc.ID) objc.ID
 	release            func(objc.ID)
 	displayImage       func(uint32) objc.ID
+	imageWidth         func(objc.ID) int
+	imageHeight        func(objc.ID) int
 	colorSpaceWithName func(objc.ID) objc.ID
 	releaseColorSpace  func(objc.ID)
 	bitmapContext      func(*byte, int, int, int, int, objc.ID, uint32) objc.ID
@@ -89,6 +93,7 @@ var loadRegionQuartz = sync.OnceValues(func() (*regionQuartz, error) {
 		fn   any
 	}{
 		{"CGImageRetain", &q.retain}, {"CGImageRelease", &q.release},
+		{"CGImageGetWidth", &q.imageWidth}, {"CGImageGetHeight", &q.imageHeight},
 		{"CGColorSpaceCreateWithName", &q.colorSpaceWithName}, {"CGColorSpaceRelease", &q.releaseColorSpace},
 		{"CGBitmapContextCreate", &q.bitmapContext}, {"CGContextRelease", &q.releaseContext},
 		{"CGContextSetInterpolationQuality", &q.setInterpolation}, {"CGContextDrawImage", &q.drawImage},
@@ -206,7 +211,17 @@ func snapshotRegionDisplays(ctx context.Context, q *regionQuartz, displays []reg
 			}
 			return nil, fmt.Errorf("无法读取显示器 %d", display.id)
 		}
-		snapshots = append(snapshots, regionSnapshot{display, img})
+		snapshots = append(snapshots, regionSnapshot{regionDisplay: display, image: img})
+	}
+	// Capture every display before converting any image, so a slow cache
+	// conversion cannot increase the time between native desktop snapshots.
+	for i := range snapshots {
+		if err := ctx.Err(); err != nil {
+			releaseRegionSnapshots(q, snapshots)
+			return nil, err
+		}
+		snapshot := &snapshots[i]
+		snapshot.pixels = cacheRegionPixels(q, snapshot.image, q.imageWidth(snapshot.image), q.imageHeight(snapshot.image))
 	}
 	return snapshots, nil
 }
@@ -234,9 +249,9 @@ func releaseRegionSnapshots(q *regionQuartz, snapshots []regionSnapshot) {
 	}
 }
 
-func composeRegion(q *regionQuartz, snapshots []regionSnapshot, selection regionRect) (*image.RGBA, error) {
+func screenshotRegionRaster(snapshots []regionSnapshot, selection regionRect) regionRaster {
 	if selection.empty() {
-		return nil, nil
+		return regionRaster{}
 	}
 	var scale float64
 	for _, snapshot := range snapshots {
@@ -244,10 +259,14 @@ func composeRegion(q *regionQuartz, snapshots []regionSnapshot, selection region
 			scale = max(scale, snapshot.scale)
 		}
 	}
-	if scale == 0 {
+	return rasterizeRegion(selection, scale)
+}
+
+func composeRegion(q *regionQuartz, snapshots []regionSnapshot, selection regionRect) (*image.RGBA, error) {
+	raster := screenshotRegionRaster(snapshots, selection)
+	if raster.scale == 0 {
 		return nil, nil
 	}
-	raster := rasterizeRegion(selection, scale)
 	w, h := raster.bounds.Dx(), raster.bounds.Dy()
 	// Cap allocations for exceptionally large or sparse display arrangements.
 	if w <= 0 || h <= 0 || w > (64*1024*1024)/h {
@@ -278,37 +297,4 @@ func composeRegion(q *regionQuartz, snapshots []regionSnapshot, selection region
 		}
 	}
 	return out, nil
-}
-
-func captureScreenshotRegion(ctx context.Context, setDismiss func(func())) (*image.RGBA, error) {
-	var displays []regionDisplay
-	mygo.RunOnMain(func() {
-		if ctx.Err() == nil {
-			defer regionAutoreleasePool()()
-			displays = listRegionDisplays()
-		}
-	})
-	if ctx.Err() != nil {
-		return nil, nil
-	}
-	if len(displays) == 0 {
-		return nil, errors.New("没有可用的显示器")
-	}
-	q, err := loadRegionQuartz()
-	if err != nil {
-		return nil, err
-	}
-	snapshots, err := snapshotRegionDisplays(ctx, q, displays)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer releaseRegionSnapshots(q, snapshots)
-	selection, err := selectScreenshotRegion(ctx, snapshots, setDismiss)
-	if err != nil || ctx.Err() != nil {
-		return nil, err
-	}
-	return composeRegion(q, snapshots, selection)
 }

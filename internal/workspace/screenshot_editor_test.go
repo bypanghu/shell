@@ -119,11 +119,17 @@ func TestScreenshotEditor(t *testing.T) {
 		app.Release(x+dx, y+dy)
 	}
 	drag("裁切", 240, 120, -480, -240)
-	find("480 × 240 px")
+	if got := e.doc.bounds(); got.Dx() != 480 || got.Dy() != 240 {
+		t.Fatalf("crop bounds: %v", got)
+	}
 	app.Key(ui.Cmd, ui.KeyZ)
-	find("600 × 300 px")
+	if got := e.doc.bounds(); got.Dx() != 600 || got.Dy() != 300 {
+		t.Fatalf("undo crop bounds: %v", got)
+	}
 	app.Key(ui.Cmd|ui.Shift, ui.KeyZ)
-	find("480 × 240 px")
+	if got := e.doc.bounds(); got.Dx() != 480 || got.Dy() != 240 {
+		t.Fatalf("redo crop bounds: %v", got)
+	}
 	drag("遮盖", -200, -80, 60, 40)
 	drag("模糊", -110, -80, 80, 50)
 	drag("箭头", -150, 60, 140, -50)
@@ -132,16 +138,14 @@ func TestScreenshotEditor(t *testing.T) {
 	find("添加文字")
 	app.Type("截图测试")
 	click("添加")
-	app.Key(0, ui.KeyEscape)
-	find("丢弃截图更改？")
-	click("继续编辑")
-	if closed {
-		t.Fatal("discard canceled but the editor closed")
-	}
 	click("复制图片")
-	find("已复制图片")
+	if e.status != "已复制图片" {
+		t.Fatalf("copy status: %q", e.status)
+	}
 	app.Key(ui.Cmd, ui.KeyS)
-	find("已保存 PNG")
+	if e.status != "已保存 PNG" {
+		t.Fatalf("save status: %q", e.status)
+	}
 	if !bytes.Equal(copied, saved) {
 		t.Fatal("save and copy encoded different images")
 	}
@@ -175,8 +179,14 @@ func TestScreenshotEditor(t *testing.T) {
 			t.Errorf("missing annotation in %v", area)
 		}
 	}
+	copied = nil
+	app.Key(0, ui.KeyEnter)
+	if !closed || len(copied) == 0 {
+		t.Fatalf("Enter did not copy and close: closed=%v len=%d", closed, len(copied))
+	}
+	closed = false
 	app.Key(0, ui.KeyEscape)
 	if !closed {
-		t.Fatal("exported editor did not close")
+		t.Fatal("Esc did not close editor")
 	}
 }

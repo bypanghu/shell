@@ -23,3 +23,6 @@ var shotTools = []struct {
 }
 var shotUndoIcon = screenshotIcon("m9 14-5-5 5-5M4 9h10a6 6 0 0 1 0 12h-3")
 var shotRedoIcon = screenshotIcon("m15 14 5-5-5-5m5 5H10a6 6 0 0 0 0 12h3")
+var shotDeleteIcon = screenshotIcon("M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14")
+var shotSaveIcon = screenshotIcon("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3")
+var shotCopyIcon = screenshotIcon("M9 9h11v11H9zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1")

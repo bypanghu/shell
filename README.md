@@ -9,9 +9,11 @@
 需要 macOS 13 或更新版本和 Go（版本见 `go.mod`）。项目固定了 MyGo CLI，无需单独安装。首次开发或测试会下载并校验 Ghostty VT 动态库，打包后的应用自带该库。
 
 ```sh
-go tool mygo dev
-go tool mygo build -platform darwin/arm64 -skip-dmg
-open dist/darwin-arm64/shell.app
+## dev
+make dev
+
+## build
+make build
 ```
 
 ## 应用在 macos 上不允许打开
