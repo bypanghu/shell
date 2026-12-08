@@ -6,6 +6,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Shared by the native region picker and the editor's black crop mask.
+const screenshotMaskOpacity = 0.30
+
 // The mask is view chrome, never part of shotDocument.render. Painting
 // disjoint strips leaves the selected pixels completely untouched.
 func (e *shotEditor) drawCropMask(p *ui.Painter, v shotViewport) {
@@ -26,7 +29,7 @@ func (e *shotEditor) drawCropMask(p *ui.Painter, v shotViewport) {
 }
 
 func paintShotShade(p *ui.Painter, v shotViewport, b, keep image.Rectangle) {
-	shade := ui.RGBA(96, 96, 96, .1)
+	shade := ui.RGBA(0, 0, 0, screenshotMaskOpacity)
 	if keep.Empty() {
 		p.Fill(v.rect(b), shade, 0)
 		return

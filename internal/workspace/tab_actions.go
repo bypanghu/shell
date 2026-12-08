@@ -57,6 +57,7 @@ func (w *workspace) closeTabs(target *session, mode tabCloseMode) {
 			}
 		}
 	}
+	w.syncHostMonitor()
 	for _, s := range closed {
 		s.close()
 	}

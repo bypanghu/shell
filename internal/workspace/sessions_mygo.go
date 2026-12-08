@@ -14,18 +14,20 @@ import (
 )
 
 type session struct {
-	source         sessionSource
-	id             int
-	name           string
-	term           *terminal.Terminal
-	prefs          terminalPrefs
-	tabWasSelected bool
-	viewport       terminalViewport
-	hasOutput      bool
-	outputDirty    atomic.Bool
-	lastDigest     uint64
-	hasDigest      bool
-	redrawHooked   bool
+	source          sessionSource
+	id              int
+	name            string
+	term            *terminal.Terminal
+	monitor         sessionMonitor
+	prefs           terminalPrefs
+	showSSHProgress bool
+	tabWasSelected  bool
+	viewport        terminalViewport
+	hasOutput       bool
+	outputDirty     atomic.Bool
+	lastDigest      uint64
+	hasDigest       bool
+	redrawHooked    bool
 }
 
 func (w *workspace) openLocal() { w.openLocalShell(w.settings.LocalShell) }
@@ -73,6 +75,12 @@ func (w *workspace) openSSHConn(p config.Profile, conn *auth.Conn) {
 
 func (w *workspace) openSession(name string, opts terminal.Options, source sessionSource) bool {
 	s := &session{name: name, source: source, prefs: terminalPreferencesOf(w.settings)}
+	if source.host != "" && len(opts.Command) > 0 {
+		// Keep the real OpenSSH diagnostics and prompts on its interactive PTY.
+		opts.Command = append([]string{opts.Command[0], "-v"}, opts.Command[1:]...)
+		s.showSSHProgress = true
+	}
+	cleanupMonitor := s.setupHostMonitor(&opts)
 	opts = s.prefs.options(opts)
 	if w.win != nil {
 		signalOutput := func() {
@@ -91,13 +99,26 @@ func (w *workspace) openSession(name string, opts terminal.Options, source sessi
 			// local process has started. Do not wait on UI dispatch from Close.
 			go mygo.RunOnMain(func() {
 				if slices.Contains(w.sessions, s) {
+					w.syncHostMonitor()
 					w.refresh()
 				}
 			})
 		}
 	}
+	if cleanupMonitor != nil {
+		onExit := opts.OnExit
+		opts.OnExit = func(code int) {
+			cleanupMonitor()
+			if onExit != nil {
+				onExit(code)
+			}
+		}
+	}
 	term, err := terminal.New(opts)
 	if err != nil {
+		if cleanupMonitor != nil {
+			cleanupMonitor()
+		}
 		if opts.Conn != nil {
 			_ = opts.Conn.Close()
 		}
@@ -121,6 +142,7 @@ func (w *workspace) selectSession(s *session) {
 		if w.page != "" {
 			w.show("") // release the previous page's editors, requests and shortcut recorder
 		} else {
+			w.syncHostMonitor()
 			w.refresh()
 		}
 	}

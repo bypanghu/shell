@@ -13,6 +13,9 @@ const (
 	sessionTabHeight   = 26
 	sessionTabGap      = 8
 	sessionStripSize   = 40
+	sessionAddWidth    = 28
+	sessionStripGap    = 4
+	sessionStripPad    = 5
 )
 
 func (w *workspace) sessionStrip(c *ui.Context) {
@@ -25,9 +28,10 @@ func (w *workspace) sessionStrip(c *ui.Context) {
 			break
 		}
 	}
-	strip := ui.Row(c).Height(sessionStripSize).Shrink(0).AlignItems(ui.Center).Padding(0, 5).Gap(4).
+	strip := ui.Row(c).Height(sessionStripSize).Shrink(0).AlignItems(ui.Center).Padding(0, sessionStripPad).Gap(sessionStripGap).
 		Background(ui.Hex(palette.Shell)).BorderWidth(0, 0, 1, 0).BorderColor(ui.Hex(palette.Border))
 	strip.Children(func() {
+		w.sessionAddMenu(c)
 		width := strip.Bounds().W
 		if width <= 0 {
 			width, _ = c.Size()
@@ -48,7 +52,7 @@ func (w *workspace) sessionStrip(c *ui.Context) {
 				}
 			})
 		})
-		if required > width-10 {
+		if required > width-2*sessionStripPad-sessionAddWidth-sessionStripGap {
 			ui.MenuButton(c, "⌄", func(m *ui.Menu) {
 				for _, s := range w.sessions {
 					if m.Item(s.tabLabel()).Checked(w.active == s && w.page == "").Chosen() {
@@ -56,6 +60,27 @@ func (w *workspace) sessionStrip(c *ui.Context) {
 					}
 				}
 			}).Size(28, sessionTabHeight).Shrink(0).Label("显示所有会话").Tooltip("显示所有会话")
+		}
+	})
+}
+
+func (w *workspace) sessionAddMenu(c *ui.Context) {
+	palette := config.LightPalette()
+	b := ui.ButtonBase(c).Key("session-add").Label("新建会话").Tooltip("新建会话").Size(sessionAddWidth, sessionTabHeight).Shrink(0).Center().Radius(6).Background(ui.Hex(palette.Panel))
+	tabFeedback(b, palette)
+	b.Children(func() { ui.Icon(c, plusIcon).Size(16, 16).TextColor(ui.Hex(palette.Text)) })
+	b.Menu(func(m *ui.Menu) {
+		if m.Item("Local Terminal").Chosen() {
+			w.openLocal()
+		}
+		if len(w.settings.Profiles) > 0 {
+			m.Separator()
+		}
+		busy := w.profilesUI.attempt != nil || w.profilesUI.fileBusy || w.profilesUI.editor != nil
+		for i, p := range w.settings.Profiles {
+			if m.Item(p.Label + " · " + profileAddress(p)).Disabled(busy).Chosen() {
+				w.startSavedProfile(i, p, false)
+			}
 		}
 	})
 }

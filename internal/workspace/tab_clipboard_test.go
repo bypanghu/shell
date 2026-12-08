@@ -27,6 +27,13 @@ func TestMyGoTabActionsAndSessionLifecycle(t *testing.T) {
 			w.terminalPage(c)
 		})
 	}, 500, 340)
+	if err := tt.Click("新建会话"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Menu(); !slices.Equal(got, []string{"Local Terminal", "-", "test remote · tester@other.invalid:2222"}) {
+		t.Fatalf("new session menu: %v", got)
+	}
+	tt.CloseMenu()
 	if err := tt.RightClick(remote.name); err != nil {
 		t.Fatal(err)
 	}

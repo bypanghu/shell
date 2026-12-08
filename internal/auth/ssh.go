@@ -45,6 +45,14 @@ func TestConnection(ctx context.Context, p config.Profile, resolve PasswordResol
 // OpenPassword opens a verified SSH shell with only password authentication.
 // It deliberately does not execute SSH configuration directives or use agents.
 func OpenPassword(ctx context.Context, p config.Profile, resolve PasswordResolver) (*Conn, error) {
+	return OpenPasswordWithProgress(ctx, p, resolve, nil)
+}
+
+// OpenPasswordWithProgress reports local protocol milestones, never credentials or server banners.
+func OpenPasswordWithProgress(ctx context.Context, p config.Profile, resolve PasswordResolver, report func(string)) (*Conn, error) {
+	if report == nil {
+		report = func(string) {}
+	}
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
@@ -56,11 +64,12 @@ func OpenPassword(ctx context.Context, p config.Profile, resolve PasswordResolve
 	if resolve == nil {
 		return nil, errHandshake
 	}
+	report("读取 known_hosts，准备校验服务器身份")
 	check, err := hostVerifier()
 	if err != nil {
 		return nil, err
 	}
-	return openPassword(ctx, p, check, resolve)
+	return openPassword(ctx, p, check, resolve, report)
 }
 
 func hostVerifier() (ssh.HostKeyCallback, error) {
@@ -89,8 +98,12 @@ func hostVerifier() (ssh.HostKeyCallback, error) {
 	return check, nil
 }
 
-func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallback, resolve PasswordResolver) (*Conn, error) {
+func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallback, resolve PasswordResolver, report func(string)) (*Conn, error) {
+	if report == nil {
+		report = func(string) {}
+	}
 	const timeout = 15 * time.Second
+	report("正在建立 TCP 连接（超时 15 秒）")
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	address := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
@@ -115,7 +128,19 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 	}
 
 	clientConfig, verified := verifiedSSHConfig(p.User, verify)
-	clientConfig.Auth = []ssh.AuthMethod{ssh.PasswordCallback(passwordAuth(ctx, p, resolve, verified))}
+	report("TCP 已连接：" + netConn.RemoteAddr().String() + "；正在协商 SSH 密钥交换")
+	check := clientConfig.HostKeyCallback
+	clientConfig.HostKeyCallback = func(host string, addr net.Addr, key ssh.PublicKey) error {
+		// This callback may run again on a rekey. Only report during initial authentication.
+		if !verified() {
+			report("校验服务器公钥：" + ssh.FingerprintSHA256(key))
+		}
+		return check(host, addr, key)
+	}
+	clientConfig.Auth = []ssh.AuthMethod{ssh.PasswordCallback(passwordAuth(ctx, p, func(profile config.Profile) ([]byte, error) {
+		report("服务器身份已验证；正在读取凭据并进行 SSH 密码认证")
+		return resolve(profile)
+	}, verified))}
 	// No remote error text is returned: an SSH peer can put arbitrary bytes
 	// in its errors, including a password it just received.
 	wire, incoming, reqs, err := ssh.NewClientConn(netConn, address, clientConfig)
@@ -136,6 +161,11 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 			return nil, errHandshake
 		}
 	}
+	if meta, ok := wire.(ssh.AlgorithmsConnMetadata); ok {
+		alg := meta.Algorithms()
+		report("协商结果：KEX " + alg.KeyExchange + "；主机密钥 " + alg.HostKey + "；上行加密 " + alg.Write.Cipher + "；下行加密 " + alg.Read.Cipher)
+	}
+	report("SSH 认证成功；正在打开 session 通道")
 	client := ssh.NewClient(wire, incoming, reqs)
 	s, err := client.NewSession()
 	if err != nil {
@@ -149,9 +179,11 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 	if err != nil {
 		return nil, setupError(ctx)
 	}
+	report("请求远端 PTY：xterm-256color，80×24")
 	if err := s.RequestPty("xterm-256color", 24, 80, nil); err != nil {
 		return nil, setupError(ctx)
 	}
+	report("PTY 已分配；请求启动远端 shell")
 	if err := s.Shell(); err != nil {
 		return nil, setupError(ctx)
 	}
@@ -162,7 +194,7 @@ func openPassword(ctx context.Context, p config.Profile, verify ssh.HostKeyCallb
 		return nil, errSession
 	}
 	success = true
-	return &Conn{reader: output, writer: input, session: s, network: netConn}, nil
+	return &Conn{reader: output, writer: input, session: s, network: netConn, client: client}, nil
 }
 
 func setupError(ctx context.Context) error {
@@ -180,6 +212,8 @@ type Conn struct {
 	writer  io.Writer
 	session *ssh.Session
 	network net.Conn
+	client  *ssh.Client
+	monitor monitorGate
 }
 
 func (c *Conn) Read(p []byte) (int, error)  { return c.reader.Read(p) }

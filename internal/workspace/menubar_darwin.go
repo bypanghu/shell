@@ -7,16 +7,13 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// applyMenuBarIcon makes the menu bar icon follow settings.ShowMenuBarIcon:
-// on, the status item is created if missing; off, it is removed. With
-// nothing to change it does nothing, so settings may call it after every
-// save. It reports a failure to register the icon; without a window, as in
-// tests, there is nothing to restore and it does nothing. Main thread.
+// Keep a temporary icon until the first reveal after login, then follow
+// the saved preference. Called on the main thread.
 func (w *workspace) applyMenuBarIcon() error {
 	if w.closed || w.win == nil {
 		return nil
 	}
-	if !w.settings.ShowMenuBarIcon {
+	if !w.loginPending && !w.settings.ShowMenuBarIcon {
 		w.closeMenuBarIcon()
 		return nil
 	}

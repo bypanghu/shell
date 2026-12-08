@@ -6,6 +6,7 @@ import (
 	"image/draw"
 	"image/png"
 	"os"
+	"path/filepath"
 	"time"
 
 	"cyros.com/shell/internal/config"
@@ -137,7 +138,11 @@ func (e *shotEditor) deliverPNG(png []byte, copyImage bool) (bool, error) {
 	if e.win.IsDestroyed() {
 		return false, nil
 	}
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: e.win, Title: "保存截图", DefaultPath: time.Now().Format("截图-20060102-150405.png"), CreateDirectories: true, Filters: []mygo.FileFilter{{Name: "PNG", Extensions: []string{"png"}}}})
+	defaultPath := time.Now().Format("截图-20060102-150405.png")
+	if home, err := os.UserHomeDir(); err == nil {
+		defaultPath = filepath.Join(home, "Downloads", defaultPath)
+	}
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: e.win, Title: "保存截图", DefaultPath: defaultPath, CreateDirectories: true, Filters: []mygo.FileFilter{{Name: "PNG", Extensions: []string{"png"}}}})
 	if err != nil || path == "" {
 		return false, err
 	}

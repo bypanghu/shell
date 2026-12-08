@@ -36,8 +36,8 @@ func TestScreenshotMaskAndColorPicker(t *testing.T) {
 	if got := pixel(cx, cy); got != ink {
 		t.Fatalf("crop interior tinted: %v", got)
 	}
-	// Neutral 96 at 10% over (214, 30, 52), allowing renderer rounding.
-	if got := pixel(cx-80, cy); got.R < 201 || got.R > 204 || got.G < 35 || got.G > 38 {
+	// Black at 30% over (214, 30, 52), allowing renderer rounding.
+	if got := pixel(cx-80, cy); got.R < 149 || got.R > 151 || got.G < 20 || got.G > 22 || got.B < 35 || got.B > 37 {
 		t.Fatalf("unexpected mask color: %v", got)
 	}
 	app.Release(float32(cx-60), float32(cy-30))

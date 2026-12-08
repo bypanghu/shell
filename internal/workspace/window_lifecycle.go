@@ -8,6 +8,16 @@ import (
 
 func (w *workspace) bindWindowLifecycle() {
 	w.win.OnClosed(w.close)
+	// Pause sampling when the terminal window is no longer in the foreground.
+	w.win.OnFocus(func() { w.setMonitorPaused(false) })
+	checkFocus := func() { w.setMonitorPaused(!w.win.IsFocused()) }
+	w.win.OnShow(checkFocus)
+	w.win.OnRestore(checkFocus)
+	pause := func() { w.setMonitorPaused(true) }
+	w.win.OnBlur(pause)
+	w.win.OnHide(pause)
+	w.win.OnMinimize(pause)
+	w.setMonitorPaused(!w.win.IsFocused())
 	if runtime.GOOS != "darwin" {
 		return
 	}
@@ -39,6 +49,14 @@ func (w *workspace) bindWindowLifecycle() {
 func (w *workspace) restoreWindow() {
 	if w.closed || w.win == nil {
 		return
+	}
+	if w.loginPending {
+		w.loginPending = false
+		mygo.App.Dock.Show()
+		if !w.settings.ShowMenuBarIcon {
+			w.closeMenuBarIcon()
+		}
+		w.openLocal()
 	}
 	if mygo.App.IsHidden() {
 		mygo.App.Show()

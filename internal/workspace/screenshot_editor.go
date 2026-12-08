@@ -437,10 +437,10 @@ func (e *shotEditor) toolbar(c *ui.Context) {
 
 		sb := ui.ButtonBase(c).Key("save-png").Label("保存 PNG…").Tooltip("保存 PNG").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Disabled(!e.canExport())
 		applyControlFeedback(sb, theme, false)
-		sb.Children(func() { ui.Icon(c, shotSaveIcon).Size(16, 16).TextColor(theme.Text) }).OnClick(func() { e.export(false); e.refocusCanvas() })
+		sb.Children(func() { ui.Icon(c, shotSaveIcon).Size(16, 16).TextColor(theme.Text) }).OnClick(func() { e.exportAndClose(false); e.refocusCanvas() })
 
 		cp := ui.ButtonBase(c).Key("copy-png").Label("复制图片").Tooltip("复制图片 · Enter").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Background(theme.Accent).TextColor(theme.AccentText).Disabled(!e.canExport())
-		cp.Children(func() { ui.Icon(c, shotCopyIcon).Size(16, 16) }).OnClick(func() { e.export(true); e.refocusCanvas() })
+		cp.Children(func() { ui.Icon(c, shotCopyIcon).Size(16, 16) }).OnClick(func() { e.exportAndClose(true); e.refocusCanvas() })
 	})
 }
 

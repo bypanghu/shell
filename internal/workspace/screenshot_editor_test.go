@@ -139,13 +139,19 @@ func TestScreenshotEditor(t *testing.T) {
 	app.Type("截图测试")
 	click("添加")
 	click("复制图片")
-	if e.status != "已复制图片" {
-		t.Fatalf("copy status: %q", e.status)
+	if !closed || e.status != "已复制图片" {
+		t.Fatalf("copy button: closed=%v status=%q", closed, e.status)
 	}
+	closed = false
 	app.Key(ui.Cmd, ui.KeyS)
-	if e.status != "已保存 PNG" {
-		t.Fatalf("save status: %q", e.status)
+	if closed || e.status != "已保存 PNG" {
+		t.Fatalf("save shortcut: closed=%v status=%q", closed, e.status)
 	}
+	click("保存 PNG…")
+	if !closed || e.status != "已保存 PNG" {
+		t.Fatalf("save button: closed=%v status=%q", closed, e.status)
+	}
+	closed = false
 	if !bytes.Equal(copied, saved) {
 		t.Fatal("save and copy encoded different images")
 	}
@@ -185,6 +191,20 @@ func TestScreenshotEditor(t *testing.T) {
 		t.Fatalf("Enter did not copy and close: closed=%v len=%d", closed, len(copied))
 	}
 	closed = false
+	e.deliver = func(_ []byte, copyImage bool) (bool, error) {
+		if copyImage {
+			return false, errors.New("clipboard unavailable")
+		}
+		return false, nil // canceled save dialog
+	}
+	click("保存 PNG…")
+	if closed || e.busy {
+		t.Fatal("canceling save did not leave the editor open and ready")
+	}
+	click("复制图片")
+	if closed || e.busy || e.status != "处理失败：clipboard unavailable" {
+		t.Fatalf("failed copy: closed=%v busy=%v status=%q", closed, e.busy, e.status)
+	}
 	app.Key(0, ui.KeyEscape)
 	if !closed {
 		t.Fatal("Esc did not close editor")

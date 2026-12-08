@@ -7,17 +7,12 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	"cyros.com/shell/internal/auth"
 	"cyros.com/shell/internal/config"
 	"github.com/egoist/mygo"
 )
-
-type hostAttempt struct {
-	index      int
-	permission bool
-	cancel     context.CancelFunc
-}
 
 func profileAddress(p config.Profile) string {
 	endpoint := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
@@ -48,7 +43,8 @@ func (w *workspace) startSavedProfile(index int, p config.Profile, verify bool) 
 		s.untrusted = nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &hostAttempt{index: index, permission: localNetworkHost(p.Host), cancel: cancel}
+	a := &hostAttempt{index: index, permission: localNetworkHost(p.Host), cancel: cancel, address: profileAddress(p), started: time.Now()}
+	a.record("准备建立 SSH 会话")
 	s.attempt = a
 	start := func() {
 		a.permission = false
@@ -73,7 +69,14 @@ func (w *workspace) startSavedProfile(index int, p config.Profile, verify bool) 
 		w.refresh()
 		go func() {
 			// The SSH transport calls the resolver only after verifying known_hosts.
-			conn, err := auth.OpenPassword(ctx, p, resolve)
+			conn, err := auth.OpenPasswordWithProgress(ctx, p, resolve, func(message string) {
+				mygo.RunOnMain(func() {
+					if ctx.Err() == nil && s.attempt == a {
+						a.record(message)
+						w.refresh()
+					}
+				})
+			})
 			clear(key)
 			// Close a result that the UI never gets to adopt (e.g. on shutdown).
 			var release func() bool
@@ -87,18 +90,18 @@ func (w *workspace) startSavedProfile(index int, p config.Profile, verify bool) 
 				if release != nil && !release() {
 					return
 				}
-				w.cancelHostAttempt()
 				switch {
 				case errors.Is(err, auth.ErrUnknownHost):
 					s.untrusted = &p
-					w.notify("SSH 主机尚未受信任，请使用交互式 SSH 核对指纹。")
+					w.failHostAttempt(a, "SSH 主机尚未受信任，请使用交互式 SSH 核对指纹。")
 				case errors.Is(err, context.DeadlineExceeded):
-					w.notify("连接 SSH 服务器超时，请检查地址、端口和网络。")
+					w.failHostAttempt(a, "连接 SSH 服务器超时，请检查地址、端口和网络。")
 				case errors.Is(err, config.ErrPasswordUnlock):
-					w.notify("无法解锁 SSH 密码，请编辑主机并重新输入 SSH 密码。")
+					w.failHostAttempt(a, "无法解锁 SSH 密码，请编辑主机并重新输入 SSH 密码。")
 				case err != nil:
-					w.notify("无法连接 SSH 服务器：" + err.Error())
+					w.failHostAttempt(a, "无法连接 SSH 服务器："+err.Error())
 				case conn != nil:
+					w.cancelHostAttempt()
 					w.openSSHConn(p, conn)
 				}
 			})
@@ -108,15 +111,16 @@ func (w *workspace) startSavedProfile(index int, p config.Profile, verify bool) 
 		start()
 		return
 	}
+	a.record("正在检查本地网络访问权限…")
 	w.refresh()
 	hostAsync(ctx, func() func() {
 		status := hostPermission(ctx, p.Host)
 		return func() {
 			if msg := localNetworkNotice(status); msg != "" {
-				w.cancelHostAttempt()
-				w.notify(msg)
+				w.failHostAttempt(a, msg)
 				return
 			}
+			a.record("本地网络权限检查完成")
 			start()
 		}
 	})

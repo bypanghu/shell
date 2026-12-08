@@ -4,7 +4,7 @@ import "github.com/egoist/mygo/ui"
 
 func (w *workspace) layout(c *ui.Context) {
 	w.themeFrame(c)
-	if w.shots.recording == "" && c.Shortcut(ui.Cmd, ui.KeyComma) {
+	if w.profilesUI.attempt == nil && w.shots.recording == "" && c.Shortcut(ui.Cmd, ui.KeyComma) {
 		w.show("settings")
 	}
 	ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
@@ -18,11 +18,15 @@ func (w *workspace) layout(c *ui.Context) {
 			default:
 				w.sessionStrip(c)
 				w.terminalPage(c)
+				w.hostMonitorBar(c)
 			}
 		})
 	})
 	if w.page == "profiles" {
 		w.hostOverlay(c)
+	}
+	if a := w.profilesUI.attempt; a != nil {
+		w.hostProgressView(c, a)
 	}
 	for _, msg := range w.messages {
 		c.Toast(msg)

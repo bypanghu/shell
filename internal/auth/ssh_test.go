@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,25 +41,35 @@ func TestVerifiedSSHPasswordShell(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	verify := write([]string{"other.invalid"}, host)
-	if _, err := openPassword(ctx, p, verify, password); !errors.Is(err, ErrUnknownHost) {
+	if _, err := openPassword(ctx, p, verify, password, nil); !errors.Is(err, ErrUnknownHost) {
 		t.Fatalf("unrecorded host: %v", err)
 	}
 	verify = write([]string{address}, testSigner(t).PublicKey())
-	if _, err := openPassword(ctx, p, verify, password); !errors.Is(err, ErrHostKey) {
+	if _, err := openPassword(ctx, p, verify, password, nil); !errors.Is(err, ErrHostKey) {
 		t.Fatalf("wrong host key: %v", err)
 	}
 	if lookups != 0 || tried.Load() != 0 {
 		t.Fatal("password was used before host verification")
 	}
 	verify = write([]string{knownhosts.HashHostname(knownhosts.Normalize(address))}, host)
-	if _, err := openPassword(ctx, p, verify, func(config.Profile) ([]byte, error) { return nil, ErrMissing }); !errors.Is(err, ErrMissing) {
+	if _, err := openPassword(ctx, p, verify, func(config.Profile) ([]byte, error) { return nil, ErrMissing }, nil); !errors.Is(err, ErrMissing) {
 		t.Fatalf("missing credential not reported: %v", err)
 	}
-	conn, err := openPassword(ctx, p, verify, password)
+	var lines []string
+	conn, err := openPassword(ctx, p, verify, password, func(line string) { lines = append(lines, line) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	trace := strings.Join(lines, "\n")
+	for _, want := range []string{ssh.FingerprintSHA256(host), "KEX", "SSH 认证成功", "请求远端 PTY"} {
+		if !strings.Contains(trace, want) {
+			t.Errorf("missing SSH progress: %s", want)
+		}
+	}
+	if strings.Contains(trace, "test credential only") {
+		t.Fatal("password disclosed in SSH progress")
+	}
 	// Receipt of output and echo proves a usable shell stream, not just an
 	// authenticated handshake. Cancellation of setup must not close it now.
 	cancel()
@@ -149,7 +160,7 @@ func TestPasswordHandshakeCancellation(t *testing.T) {
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	n, _ := strconv.Atoi(port)
 	p := config.Profile{Host: "127.0.0.1", Port: n}
-	if _, err := openPassword(ctx, p, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := openPassword(ctx, p, nil, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation did not end connection attempt: %v", err)
 	}
 }

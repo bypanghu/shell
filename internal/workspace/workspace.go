@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"cyros.com/shell/internal/config"
 	"github.com/egoist/mygo"
@@ -13,13 +14,14 @@ import (
 
 type workspace struct {
 	win        *mygo.Window
-	menuBar    *mygo.Tray // the status item while settings.ShowMenuBarIcon is on
+	menuBar    *mygo.Tray
 	path       string
 	loadErr    error
 	unlockKey  []byte
 	settings   config.Settings
 	sessions   []*session
 	active     *session
+	monitor    activeHostMonitor
 	nextID     int
 	page       string
 	closed     bool
@@ -27,6 +29,8 @@ type workspace struct {
 	prefs      settingsState
 	shots      screenshotState
 	messages   []string
+
+	loginPending bool // waiting for the first window reveal after login
 }
 
 func loadWorkspace(dir string, pathErr error) *workspace {
@@ -45,7 +49,8 @@ func loadWorkspace(dir string, pathErr error) *workspace {
 // OpenWindow is called on MyGo's main thread after the application is ready.
 func OpenWindow() {
 	w := loadWorkspace(os.UserConfigDir())
-	w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cyros Shell", Width: 1200, Height: 760,
+	w.loginPending = runtime.GOOS == "darwin" && mygo.App.WasOpenedAtLogin()
+	w.win = mygo.NewWindow(mygo.WindowOptions{Title: "Cyros Shell", Width: 1200, Height: 760, Hidden: w.loginPending,
 		MinWidth: 720, MinHeight: 440, TitleBarStyle: mygo.TitleBarHidden, Content: ui.View(w.layout)})
 	w.bindWindowLifecycle()
 	if err := w.applyMenuBarIcon(); err != nil {
@@ -53,6 +58,13 @@ func OpenWindow() {
 	}
 	w.applyTheme()
 	w.bindScreenshots()
+	if w.loginPending {
+		// Keep the Dock as a fallback if the status item failed to register.
+		if w.menuBar != nil {
+			mygo.App.Dock.Hide()
+		}
+		return
+	}
 	w.openLocal()
 	w.refresh()
 }
@@ -62,6 +74,7 @@ func (w *workspace) close() {
 		return
 	}
 	w.closed = true
+	w.syncHostMonitor()
 	w.closeMenuBarIcon()
 	w.leaveProfiles()
 	if w.page == "settings" {
@@ -87,6 +100,7 @@ func (w *workspace) show(page string) {
 		w.leaveProfiles()
 	}
 	w.page = page
+	w.syncHostMonitor()
 	if page == "settings" {
 		w.beginSettings()
 	}

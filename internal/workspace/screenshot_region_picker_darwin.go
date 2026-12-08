@@ -19,8 +19,6 @@ const (
 	regionCanJoinAllApplications = 1 << 18
 	regionCollectionBehavior     = regionCanJoinAllSpaces | regionTransient | regionIgnoresCycle | regionFullScreenAuxiliary | regionCanJoinAllApplications
 	regionNoWindowAnimation      = 2
-	regionMaskGray               = 96.0 / 255
-	regionMaskOpacity            = 0.10
 	regionEventLeftDown          = 1
 	regionEventLeftUp            = 2
 	regionEventRightDown         = 3
@@ -63,7 +61,7 @@ func (p *regionPicker) prepare(snapshots []regionSnapshot) error {
 		return err
 	}
 	colors := regionClass("NSColor")
-	shade := colors.Send(objc.RegisterName("colorWithSRGBRed:green:blue:alpha:"), regionMaskGray, regionMaskGray, regionMaskGray, regionMaskOpacity).Send(objc.RegisterName("CGColor"))
+	shade := colors.Send(objc.RegisterName("colorWithSRGBRed:green:blue:alpha:"), 0.0, 0.0, 0.0, screenshotMaskOpacity).Send(objc.RegisterName("CGColor"))
 	accent := colors.Send(objc.RegisterName("controlAccentColor")).Send(objc.RegisterName("CGColor"))
 	for _, snapshot := range snapshots {
 		overlay, err := p.makeRegionOverlay(objc.ID(cls), snapshot, shade, accent)

@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"strings"
+
 	"cyros.com/shell/internal/config"
 	"cyros.com/shell/internal/terminalread"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -17,6 +19,20 @@ func (w *workspace) terminalPage(c *ui.Context) {
 			}
 		})
 		return
+	}
+	if s.showSSHProgress {
+		// OpenSSH writes its own trace to the PTY. Keep the grid interactive for
+		// host-key and passphrase prompts; process startup alone is not a login.
+		if s.exited() || sshEnteredSession(s.term.Text()) {
+			s.showSSHProgress = false
+		} else {
+			ui.Row(c).Padding(6, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c).Label("SSH 连接进行中")
+				ui.Text(c, "正在连接 SSH · 调试详情和交互提示见下方终端")
+				ui.Spacer(c)
+				ui.Button(c, "隐藏提示").OnClick(func() { s.showSSHProgress = false })
+			})
+		}
 	}
 	p := terminalPalette(w.settings.Accent, c.Theme().Dark)
 	viewport := ui.Row(c).Key(s.id).FillWidth().Grow(1).MinWidth(0).MinHeight(0).Clip().Background(ui.Hex(p.Terminal))
@@ -51,6 +67,12 @@ func (w *workspace) terminalPage(c *ui.Context) {
 			drawTerminalGutter(draw, r, s.term, p)
 		}
 	})
+}
+
+// This only dismisses the visual indicator; host trust and authentication are
+// exclusively OpenSSH's decisions. A multiplexed connection skips key exchange.
+func sshEnteredSession(text string) bool {
+	return strings.Contains(text, "debug1: Entering interactive session.") || strings.Contains(text, "mux_client_request_session: master session id:")
 }
 
 type terminalPrefs struct {
