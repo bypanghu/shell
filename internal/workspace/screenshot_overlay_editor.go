@@ -24,6 +24,7 @@ func (w *workspace) mountScreenshotOverlayEditor(img *image.RGBA, hosts []shotOv
 	e.outputOptions = func() config.ScreenshotOutput { return w.settings.ScreenshotOutput }
 	e.closeWindow = dismiss
 	e.deliver = e.deliverPNG
+	e.pin = w.pinScreenshot
 	e.refreshSurfaces = func() {
 		for _, h := range hosts {
 			if !h.Window.IsDestroyed() {
@@ -186,6 +187,6 @@ func (e *shotEditor) floatingControls(c *ui.Context, s *shotEditSurface) {
 	}
 	theme := c.Theme()
 	ui.Row(c).Absolute().Left(x).Top(y).Width(w).Height(panelHeight).Background(theme.Surface).Radius(panelCornerRadius).Border(1, theme.Border).Clip().Children(func() {
-		ui.ScrollHorizontal(c).Grow(1).Height(panelHeight).Children(func() { e.toolbar(c) })
+		ui.ScrollHorizontal(c).Scrollbars(false).Grow(1).Height(panelHeight).Children(func() { e.toolbar(c) })
 	})
 }

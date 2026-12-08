@@ -11,7 +11,7 @@ Shell 使用中性灰分隔窗口、面板和控件。**靛蓝表示主要操作
 | 次级面板 `--card-2` | `#F9F9FB` | `#1F1F23` |
 | 普通控件 `--pill` / 悬停 `--pill-hover` | `#F1F1F4` / `#E9E9EE` | `#2D2D33` / `#36363D` |
 | 边界 `--line` | `#E3E3E8` | `#333339` |
-| 正文、选中项文字 `--fg` / `--mark` | `#1C1C21` | `#EDEDF1` |
+| 正文、选中项文字 `--fg` / `--mark` | `#1C1C21` | `#F4F4F6` |
 | 次要控件文字 `--ctl-fg` / 辅助说明 `--muted` | `#63636B` / `#85858D` | `#A1A1AA` / `#9C9CA6` |
 | 主按钮、焦点环、终端光标 `--accent` | `#4F46E5` | `#A5B4FC` |
 | 主按钮文字 `--accent-fg` | `#FFFFFF` | `#14142A` |
@@ -24,7 +24,7 @@ Shell 使用中性灰分隔窗口、面板和控件。**靛蓝表示主要操作
 ## 交互约定
 
 - **焦点与选中分开。** 键盘焦点用宽 2pt、距控件边缘 2pt 的实线外环；不用发光阴影替代。选中的分段在获得焦点时仍保留滑块底色。
-- **设置分类共用一个滑块。** 鼠标或方向键可在「通用」「终端行为」「截图」之间切换。`internal/workspace/settings.go` 中的 `preferenceSections` 使用 mygo `ui.TabsBase`，滑块以 `Element.Spring` 移动，并适配标签宽度；在系统开启「减少动态效果」时直接切换。浅色和深色滑块来自 `internal/config/theme.go` 的 `SegThumb`。
+- **设置和监控分类使用相同的滑块动效。** 鼠标或方向键可在「通用」「终端行为」「截图」之间切换。`internal/workspace/settings.go` 中的 `preferenceSections` 和监控详情通过 `internal/workspace/segmented_tabs.go` 的 `segmentedTabs` 使用 mygo `ui.TabsBase`，滑块以 `Element.Spring` 移动，并适配标签宽度；在系统开启「减少动态效果」时直接切换。浅色和深色滑块来自 `internal/config/theme.go` 的 `SegThumb`。
 - **减少口号和副标题。** 用「编辑 SSH 连接」等任务名作标题。仅在需要说明格式、限制或操作后果时补充文字。界面用系统字体，终端继续使用用户选择的等宽字体。
 - **主机表单使用居中弹窗。** [新建和编辑 SSH 主机](hosts.md) 共用 `zoomDialog`；删除需要再次确认。不在列表中展开表单。打开时移入焦点，关闭后还给触发按钮。
 - **反馈使用 `message`。** 保存、导入、连接失败等结果使用浮层消息，不挤动终端。错误同时说明原因或下一步，不只用颜色传达状态。

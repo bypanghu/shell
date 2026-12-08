@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"cyros.com/shell/internal/config"
@@ -208,12 +209,13 @@ func setupError(ctx context.Context) error {
 // server cannot hold up terminal teardown. The SSH library drains stderr;
 // with a PTY, shells route both standard output and error to the PTY stream.
 type Conn struct {
-	reader  io.Reader
-	writer  io.Writer
-	session *ssh.Session
-	network net.Conn
-	client  *ssh.Client
-	monitor monitorGate
+	reader      io.Reader
+	writer      io.Writer
+	session     *ssh.Session
+	network     net.Conn
+	client      *ssh.Client
+	monitor     monitorGate
+	fileOpening atomic.Bool
 }
 
 func (c *Conn) Read(p []byte) (int, error)  { return c.reader.Read(p) }

@@ -72,6 +72,9 @@ func (w *workspace) tabContextMenu(m *ui.Menu, target *session, services ui.Serv
 	if host := target.address(); m.Item("复制 IP").Disabled(i < 0 || host == "").Chosen() {
 		services.WriteClipboard(host)
 	}
+	if target.openFiles != nil && m.Item("文件管理").Disabled(i < 0 || target.exited()).Chosen() {
+		w.openHostFiles(target)
+	}
 	m.Separator()
 	if m.Item("关闭").Disabled(i < 0).Chosen() {
 		w.closeSession(target)

@@ -29,9 +29,12 @@ func pollHost(ctx context.Context, run monitorRunner, publish func(monitorReadin
 			r.sample, r.err = hostmonitor.Parse(bytes.NewReader(data))
 			if r.err == nil {
 				tracker.Apply(&r.sample)
-				r.at = time.Now()
 			}
 		}
+		if r.err != nil {
+			tracker.Reset()
+		}
+		r.at = time.Now()
 		publish(r)
 		if errors.Is(r.err, hostmonitor.ErrNotLinux) {
 			return

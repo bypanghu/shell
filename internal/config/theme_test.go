@@ -16,7 +16,7 @@ func TestReferencePalette(t *testing.T) {
 		accent, selected, selectedInk string
 	}{
 		{LightPalette, "#4F46E5", "#E9E9EE", "#1C1C21"},
-		{CurrentPalette, "#A5B4FC", "#36363D", "#EDEDF1"},
+		{CurrentPalette, "#A5B4FC", "#36363D", "#F4F4F6"},
 	} {
 		p := tc.palette()
 		if p.Accent != tc.accent || p.Selected != tc.selected || p.SelectedInk != tc.selectedInk {

@@ -193,6 +193,13 @@ func serveSessionTestSSH(n net.Conn, cfg *ssh.ServerConfig, exec func(string, ss
 					if r.Type == "shell" {
 						go func() { _, _ = io.Copy(s, s) }()
 					}
+				case "subsystem":
+					var req struct{ Name string }
+					ok := ssh.Unmarshal(r.Payload, &req) == nil && req.Name == "sftp" && exec != nil
+					_ = r.Reply(ok, nil)
+					if ok {
+						go exec("subsystem:sftp", s)
+					}
 				case "exec":
 					var req struct{ Command string }
 					_ = ssh.Unmarshal(r.Payload, &req)

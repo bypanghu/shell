@@ -30,6 +30,7 @@ const (
 	// cannot turn 256 KiB of output into thousands of UI rows.
 	maxDisks    = 128
 	maxGPUs     = 48
+	maxNetworks = 32
 	maxWarnings = 20
 	maxText     = 256
 )
@@ -44,9 +45,8 @@ var remoteWarnings = map[string]string{
 	"df unavailable":      "主机缺少 df 命令",
 	"df failed":           "磁盘用量查询失败",
 	"df timed out":        "磁盘用量查询超时",
+	"netdev unavailable":  "无法读取 /proc/net/dev",
 }
-
-var gpuVendors = map[string]string{"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
 
 // Parse decodes one run of RemoteCommand. It reads at most 256 KiB and ignores
 // anything printed before the probe's header, such as a login banner.
@@ -63,17 +63,18 @@ func Parse(r io.Reader) (Sample, error) {
 
 // ParseString decodes RemoteCommand output held in memory. The output comes
 // over SSH and is treated as untrusted: free text is clipped and the number
-// of disks, GPUs and warnings is capped regardless of what the script sent.
+// of disks, GPUs, interfaces and warnings is capped regardless of what the
+// script sent.
 func ParseString(out string) (Sample, error) {
 	var (
 		s              Sample
 		mem            = map[string]uint64{}
-		gpus           []GPU
+		nics           []Network
 		filesystem     string
 		haveFilesystem bool
 		started, ended bool
 		firstLine      string
-		capped         [2]bool // whether the disk and GPU cap warnings were emitted
+		capped         [3]bool // whether the disk, GPU and network cap warnings were emitted
 	)
 	// A fresh sample never claims 0% CPU; only Tracker.Apply knows the delta.
 	s.CPU.Percent = Unknown
@@ -149,22 +150,28 @@ func ParseString(out string) (Sample, error) {
 				capped[0] = true
 				s.warnf("磁盘条目超过 %d 个，已截断", maxDisks)
 			}
-		case "nv", "drm":
-			g, ok := GPU{}, false
-			if key == "nv" {
-				g, ok = parseNVIDIA(rest)
-			} else {
-				g, ok = parseSysfsGPU(rest)
-			}
+		case "nv":
+			g, ok := parseNVIDIA(rest)
 			switch {
 			case !ok:
 				bad(key)
-			case len(gpus) < maxGPUs:
-				g.Model, g.Driver, g.Vendor = clip(g.Model, maxText), clip(g.Driver, maxText), clip(g.Vendor, maxText)
-				gpus = append(gpus, g)
+			case len(s.GPUs) < maxGPUs:
+				g.Model = clip(g.Model, maxText)
+				s.GPUs = append(s.GPUs, g)
 			case !capped[1]:
 				capped[1] = true
 				s.warnf("GPU 条目超过 %d 个，已截断", maxGPUs)
+			}
+		case "net":
+			n, ok := parseNetwork(rest)
+			switch {
+			case !ok:
+				bad(key)
+			case len(nics) < maxNetworks:
+				nics = append(nics, n)
+			case !capped[2]:
+				capped[2] = true
+				s.warnf("网络接口超过 %d 个，已截断", maxNetworks)
 			}
 		case "warn":
 			text, known := remoteWarnings[rest]
@@ -193,7 +200,8 @@ func ParseString(out string) (Sample, error) {
 		s.warnf("未获取到内存信息")
 	}
 	s.Memory = computeMemory(mem)
-	s.GPUs = dedupeGPUs(gpus)
+
+	s.Networks = nics
 	return s, nil
 }
 
@@ -359,54 +367,20 @@ func parseNVIDIA(rest string) (GPU, bool) {
 		Util: util, MemUsed: used, MemTotal: total, Temp: temp}, true
 }
 
-// parseSysfsGPU reads "card vendor driver busy vramUsed vramTotal temp".
-// VRAM is in bytes and the temperature in millidegrees Celsius.
-func parseSysfsGPU(rest string) (GPU, bool) {
-	f := strings.SplitN(rest, " ", 7)
-	if len(f) != 7 || f[0] == "card" {
-		return GPU{}, false
+// parseNetwork reads "name rxBytes txBytes", the cumulative counters of one
+// interface. The rates are not known from a single sample: they stay Unknown
+// until Tracker.Apply has a previous reading to subtract.
+func parseNetwork(rest string) (Network, bool) {
+	f := strings.Fields(rest)
+	if len(f) != 3 {
+		return Network{}, false
 	}
-	index, okIndex := parseUint(strings.TrimPrefix(f[0], "card"))
-	busy, okBusy := optFloat(f[3])
-	used, okUsed := optInt(f[4])
-	total, okTotal := optInt(f[5])
-	temp, okTemp := optFloat(f[6])
-	if !okIndex || !okBusy || !okUsed || !okTotal || !okTemp {
-		return GPU{}, false
+	rx, okRX := parseUint(f[1])
+	tx, okTX := parseUint(f[2])
+	if !okRX || !okTX {
+		return Network{}, false
 	}
-	g := GPU{Vendor: f[1], Index: int(index), Source: SourceSysfs, Util: busy, Temp: Unknown, MemUsed: used, MemTotal: total}
-	if name, ok := gpuVendors[strings.ToLower(f[1])]; ok {
-		g.Vendor = name
-	}
-	if f[2] != "-" {
-		g.Driver = f[2]
-	}
-	if temp != Unknown {
-		g.Temp = temp / 1000
-	}
-	return g, true
-}
-
-// dedupeGPUs drops NVIDIA cards found through sysfs when nvidia-smi answered,
-// because those are the same cards with less detail.
-func dedupeGPUs(gpus []GPU) []GPU {
-	seen := false
-	for _, g := range gpus {
-		if g.Source == SourceNVIDIASMI {
-			seen = true
-			break
-		}
-	}
-	if !seen {
-		return gpus
-	}
-	kept := gpus[:0]
-	for _, g := range gpus {
-		if g.Source != SourceSysfs || g.Vendor != "NVIDIA" {
-			kept = append(kept, g)
-		}
-	}
-	return kept
+	return Network{Name: clip(f[0], maxText), RXBytes: rx, TXBytes: tx, RX: Unknown, TX: Unknown}, true
 }
 
 func parseUint(s string) (uint64, bool) {

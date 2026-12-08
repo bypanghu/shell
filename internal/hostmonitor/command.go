@@ -3,7 +3,7 @@ package hostmonitor
 import "strings"
 
 // Script is the POSIX sh program that collects one sample on a Linux host.
-// It only reads /proc, /sys and /etc and runs df plus, when installed,
+// It only reads /proc and /etc and runs df plus, when installed,
 // nvidia-smi. Nothing needs privileges, every section is size limited, and the
 // slow commands (df on a stale NFS mount, nvidia-smi) get a timeout when
 // timeout(1) exists.
@@ -17,7 +17,7 @@ import "strings"
 // The script avoids "!" on purpose: a C shell login shell would apply history
 // expansion to it even inside the single quotes of RemoteCommand.
 //
-// HOSTMON_ROOT prefixes the proc/sys/etc paths; it exists so tests can run the
+// HOSTMON_ROOT prefixes the proc/etc paths; it exists so tests can run the
 // script against fixture files and is unset on real hosts.
 const Script = `# Cyros Shell host monitor probe: POSIX sh, Linux, unprivileged, bounded output.
 LC_ALL=C; export LC_ALL
@@ -30,9 +30,6 @@ printf 'HOSTMON 1\n'
 have() { command -v "$1" >/dev/null 2>&1; }
 # limited SECS CMD...: best-effort wall-clock bound when timeout(1) exists.
 limited() { limit_secs=$1; shift; if have timeout; then timeout "$limit_secs" "$@"; else "$@"; fi; }
-# first FILE: first line of FILE, or "-" when unreadable.
-first() { v=$(head -n 1 "$1" 2>/dev/null); printf '%s\n' "${v:--}"; }
-
 host=$(head -n 1 "$R/proc/sys/kernel/hostname" 2>/dev/null)
 [ -n "$host" ] || host=$(hostname 2>/dev/null)
 printf 'host %s\n' "${host:--}"
@@ -113,7 +110,7 @@ fi
 
 # NVIDIA GPUs: one CSV record per card, numbers first so the name may have spaces.
 if have nvidia-smi; then
-  nv=$(limited 5 nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null)
+  nv=$(limited 5 nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null) || nv=
   [ -n "$nv" ] && printf '%s\n' "$nv" | awk -F', *' -v max=32 '
     NF < 6 { next }
     (++n > max) { exit }
@@ -127,38 +124,21 @@ if have nvidia-smi; then
     }'
 fi
 
-# Any other GPU through /sys/class/drm: amdgpu, i915, Xe and similar expose
-# gpu_busy_percent, VRAM counters and a hwmon with the temperature.
-n=0
-for d in "$R"/sys/class/drm/card[0-9]*; do
-  [ -d "$d" ] || continue
-  card=${d##*/}
-  case "$card" in card[0-9]|card[0-9][0-9]|card[0-9][0-9][0-9]) ;; *) continue ;; esac
-  n=$((n + 1)); [ "$n" -le 16 ] || break
-  dev=$d/device
-  vendor=$(head -n 1 "$dev/vendor" 2>/dev/null)
-  driver=$(sed -n 's/^DRIVER=//p' "$dev/uevent" 2>/dev/null | head -n 1)
-  busy=-
-  for f in "$dev/gpu_busy_percent" "$d/gt/gt_busy_percent" "$d/engine/rcs/gt_busy_percent"; do
-    [ -r "$f" ] || continue
-    busy=$(first "$f"); break
-  done
-  vramu=-; vramt=-
-  for f in "$dev/mem_info_vram_used" "$dev/mem_info_gt_used" "$d/gt/mem_info_gt_used"; do
-    [ -r "$f" ] || continue
-    vramu=$(first "$f"); break
-  done
-  for f in "$dev/mem_info_vram_total" "$dev/mem_info_gt_total" "$d/gt/mem_info_gt_total"; do
-    [ -r "$f" ] || continue
-    vramt=$(first "$f"); break
-  done
-  temp=-
-  for f in "$dev"/hwmon/hwmon*/temp1_input; do
-    [ -r "$f" ] || continue
-    temp=$(first "$f"); break
-  done
-  printf 'drm %s %s %s %s %s %s %s\n' "$card" "${vendor:--}" "${driver:--}" "$busy" "$vramu" "$vramt" "$temp"
-done
+# Network interfaces: cumulative receive and transmit bytes, loopback excluded.
+# The rate is a delta between two samples, so this is read last: the slow
+# sections above then do not blur the time between the readings.
+if [ -r "$R/proc/net/dev" ]; then
+  awk -v max=32 '
+    NR <= 2 { next }
+    /:/ {
+      sub(/:/, " "); iface = $1
+      if (iface == "lo") next
+      if (++n > max + 1) exit
+      printf "net %s %s %s\n", iface, $2, $10
+    }' "$R/proc/net/dev"
+else
+  printf 'warn netdev unavailable\n'
+fi
 printf 'END\n'
 `
 

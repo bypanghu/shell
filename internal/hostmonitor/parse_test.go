@@ -127,7 +127,7 @@ func TestParseString(t *testing.T) {
 			},
 		},
 		{
-			name: "gpus from both sources are deduplicated",
+			name: "only nvidia-smi records are accepted",
 			out: probe(
 				"stat cpu 1 0 0 0 0 0 0\nmem MemTotal 1\nmem MemAvailable 1",
 				"nv 0 95 20000 24576 65 NVIDIA GeForce RTX 3090",
@@ -142,13 +142,11 @@ func TestParseString(t *testing.T) {
 				GPUs: []GPU{
 					{Vendor: "NVIDIA", Model: "NVIDIA GeForce RTX 3090", Source: SourceNVIDIASMI, Util: 95, MemUsed: 20000 * mb, MemTotal: 24576 * mb, Temp: 65},
 					{Vendor: "NVIDIA", Model: "NVIDIA Tesla T4", Index: 1, Source: SourceNVIDIASMI, Util: Unknown, MemUsed: Unknown, MemTotal: Unknown, Temp: Unknown},
-					{Vendor: "AMD", Driver: "amdgpu", Index: 1, Source: SourceSysfs, Util: 42, MemUsed: 2147483648, MemTotal: 8589934592, Temp: 65},
-					{Vendor: "0x1af4", Driver: "virtio-pci", Index: 2, Source: SourceSysfs, Util: Unknown, MemUsed: Unknown, MemTotal: Unknown, Temp: Unknown},
 				},
 			},
 		},
 		{
-			name: "sysfs only keeps nvidia cards",
+			name: "ignore sysfs even for NVIDIA",
 			out: probe(
 				"stat cpu 1 0 0 0 0 0 0\nmem MemTotal 1\nmem MemAvailable 1",
 				"drm card0 0x10de nvidia 3 - - -",
@@ -156,7 +154,37 @@ func TestParseString(t *testing.T) {
 			want: Sample{
 				CPU:    CPU{Counters: Counters{Total: 1, Busy: 1}, Percent: Unknown},
 				Memory: Memory{Total: kb, Available: kb, Percent: 0},
-				GPUs:   []GPU{{Vendor: "NVIDIA", Driver: "nvidia", Source: SourceSysfs, Util: 3, Temp: Unknown, MemUsed: Unknown, MemTotal: Unknown}},
+			},
+		},
+		{
+			name: "network interfaces",
+			out: probe(
+				"stat cpu 1 0 0 0 0 0 0\nmem MemTotal 1\nmem MemAvailable 1",
+				"net eth0 9876543210 1234567890\nnet ens18 0 0\nnet tun0 5 -",
+				"net docker0 x 1\nnet \nnet wlan0 1 2 3\nnet wlan0 -1 1",
+			),
+			// Zero counters are a value; the rates need a second sample.
+			want: Sample{
+				CPU:    CPU{Counters: Counters{Total: 1, Busy: 1}, Percent: Unknown},
+				Memory: Memory{Total: kb, Available: kb, Percent: 0},
+				Networks: []Network{
+					{Name: "eth0", RXBytes: 9876543210, TXBytes: 1234567890, RX: Unknown, TX: Unknown},
+					{Name: "ens18", RX: Unknown, TX: Unknown},
+				},
+				Warnings: []string{
+					"无法解析探针的 net 记录", "无法解析探针的 net 记录",
+					"无法解析探针的 net 记录", "无法解析探针的 net 记录",
+					"无法解析探针的 net 记录",
+				},
+			},
+		},
+		{
+			name: "netdev unavailable keeps the rest",
+			out:  probe("stat cpu 1 0 0 0 0 0 0\nmem MemTotal 1000\nmem MemAvailable 500\nwarn netdev unavailable"),
+			want: Sample{
+				CPU:      CPU{Counters: Counters{Total: 1, Busy: 1}, Percent: Unknown},
+				Memory:   Memory{Total: 1000 * kb, Available: 500 * kb, Used: 500 * kb, Percent: 50},
+				Warnings: []string{"无法读取 /proc/net/dev"},
 			},
 		},
 		{
@@ -226,7 +254,10 @@ func TestParseCapsUntrustedOutput(t *testing.T) {
 		b.WriteString("df /dev/sd" + strconv.Itoa(i) + "\ndfv 100 1 99 /mnt\n")
 	}
 	for i := 0; i < maxGPUs+5; i++ {
-		b.WriteString("drm card" + strconv.Itoa(i) + " 0x1002 amdgpu 1 - - -\n")
+		b.WriteString("nv " + strconv.Itoa(i) + " 1 - - - NVIDIA T4\n")
+	}
+	for i := 0; i < maxNetworks+5; i++ {
+		b.WriteString("net veth" + strconv.Itoa(i) + " 1 2\n")
 	}
 	for i := 0; i < maxWarnings+5; i++ {
 		b.WriteString("warn custom " + strconv.Itoa(i) + "\n")
@@ -236,11 +267,11 @@ func TestParseCapsUntrustedOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Disks) != maxDisks || len(s.GPUs) != maxGPUs || len(s.Warnings) != maxWarnings {
-		t.Fatalf("caps not applied: %d disks, %d gpus, %d warnings", len(s.Disks), len(s.GPUs), len(s.Warnings))
+	if len(s.Disks) != maxDisks || len(s.GPUs) != maxGPUs || len(s.Networks) != maxNetworks || len(s.Warnings) != maxWarnings {
+		t.Fatalf("caps not applied: %d disks, %d gpus, %d networks, %d warnings", len(s.Disks), len(s.GPUs), len(s.Networks), len(s.Warnings))
 	}
-	// The two cap warnings come first; the remaining slots take custom records.
-	if s.Warnings[0] != "磁盘条目超过 128 个，已截断" || s.Warnings[1] != "GPU 条目超过 48 个，已截断" || s.Warnings[maxWarnings-1] != "探针报告：custom "+strconv.Itoa(maxWarnings-3) {
+	// The three cap warnings come first; the remaining slots take custom records.
+	if s.Warnings[0] != "磁盘条目超过 128 个，已截断" || s.Warnings[1] != "GPU 条目超过 48 个，已截断" || s.Warnings[2] != "网络接口超过 32 个，已截断" || s.Warnings[maxWarnings-1] != "探针报告：custom "+strconv.Itoa(maxWarnings-4) {
 		t.Fatalf("unexpected warnings %q", s.Warnings)
 	}
 	if len(s.Host.Name) != maxText {

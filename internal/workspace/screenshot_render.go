@@ -51,6 +51,22 @@ func (s *shotDocument) renderLayers(r image.Rectangle, layers []*shotEdit, b sho
 	return joined
 }
 
+// pinRaster is the crop and annotations at the captured pixel density, as a
+// compact image the pin owns. Unlike a PNG export it is never rescaled or
+// rounded: it lies over the frozen desktop pixels one for one.
+func (s shotDocument) pinRaster() *image.RGBA {
+	r := s.bounds()
+	src := s.render(r)
+	// With annotations the renderer already owns a compact zero-based bitmap.
+	// An unannotated SubImage can instead share the entire capture's storage.
+	if img, ok := src.(*image.RGBA); ok && len(s.current().layers) > 0 {
+		return img
+	}
+	img := image.NewRGBA(image.Rectangle{Max: r.Size()})
+	draw.Draw(img, img.Bounds(), src, src.Bounds().Min, draw.Src)
+	return img
+}
+
 func (e *shotEditor) job(work func() func()) {
 	// Headless UI exercises exactly the same raster/PNG path, with native
 	// destinations replaced. A native window keeps expensive work off main.
@@ -72,8 +88,16 @@ func (e *shotEditor) job(work func() func()) {
 	}()
 }
 
-func (e *shotEditor) canExport() bool {
-	return !e.busy && e.draft == nil && e.drag == nil && !e.choosingColor && !e.samplingColor && !e.discarding && e.deliver != nil
+// ready holds whenever a whole, settled revision can leave the editor.
+func (e *shotEditor) ready() bool {
+	return !e.busy && !e.typing && e.draft == nil && e.drag == nil && !e.choosingColor && !e.samplingColor && !e.discarding
+}
+
+func (e *shotEditor) canExport() bool { return e.ready() && e.deliver != nil }
+
+// Pinning also needs a host surface: only it knows where the document sits.
+func (e *shotEditor) canPin() bool {
+	return e.ready() && e.pin != nil && e.active != nil && e.active.host != nil
 }
 
 func (e *shotEditor) export(copyImage bool) {
@@ -116,6 +140,35 @@ func (e *shotEditor) exportWithClose(copyImage, closeAfter bool) {
 			e.finish(status, err)
 			if closeAfter && saved && err == nil && e.closeWindow != nil {
 				e.closeWindow()
+			}
+		}
+	})
+}
+
+// pinToScreen is a destination of its own: nothing is copied, saved or
+// PNG-encoded. The final raster goes to the desktop at the rectangle the
+// frozen panels showed, and the overlay closes over it.
+func (e *shotEditor) pinToScreen() {
+	if !e.canPin() {
+		return
+	}
+	e.busy = true
+	e.status = "正在置顶…"
+	doc := e.doc // while busy, history is immutable
+	deliver, closeWindow := e.pin, e.closeWindow
+	// Every host describes the same document against its own display frame,
+	// so whichever surface bound last yields the same screen rectangle.
+	bounds := e.active.host.screenRect(e.viewport().rect(doc.bounds()))
+	e.job(func() func() {
+		img := doc.pinRaster()
+		return func() {
+			e.exported = doc.cursor
+			e.finish("", nil)
+			// The finish hook runs on the UI thread; pin before the overlay
+			// goes away so the desktop never shows through in between.
+			deliver(img, bounds)
+			if closeWindow != nil {
+				closeWindow()
 			}
 		}
 	})

@@ -15,6 +15,7 @@ type Sample struct {
 	Memory   Memory
 	Disks    []Disk
 	GPUs     []GPU
+	Networks []Network
 	Load     Load
 	Uptime   time.Duration // 0 when unknown
 	Warnings []string
@@ -65,24 +66,27 @@ type Disk struct {
 	Percent                float64 // Used/(Used+Available)*100
 }
 
-// GPU sources.
-const (
-	SourceNVIDIASMI = "nvidia-smi"
-	SourceSysfs     = "sysfs"
-)
+const SourceNVIDIASMI = "nvidia-smi"
 
-// GPU is one graphics card. NVIDIA cards come from nvidia-smi; AMD, Intel and
-// other cards come from /sys/class/drm, where only what the driver exposes is
-// filled in.
+// GPU is one card reported by nvidia-smi.
 type GPU struct {
-	Vendor            string // "NVIDIA", "AMD", "Intel", or the PCI vendor id such as "0x1AF4"
-	Model             string // nvidia-smi name; empty for sysfs GPUs
-	Driver            string // kernel driver such as "amdgpu" or "i915"; empty for nvidia-smi
+	Vendor, Model     string
 	Index             int
-	Source            string  // SourceNVIDIASMI or SourceSysfs
+	Source            string
 	Util              float64 // percent of time busy; Unknown when not reported
 	Temp              float64 // degrees Celsius; Unknown when not reported
 	MemUsed, MemTotal int64   // bytes; Unknown when not reported
+}
+
+// Network is one network interface other than loopback. RXBytes and TXBytes are
+// the cumulative counters the kernel keeps since boot; RX and TX are the rates
+// in bytes per second that Tracker.Apply derives from two samples. A fresh
+// sample carries Unknown for both, as does one right after an interface
+// appeared or its counters went backwards.
+type Network struct {
+	Name             string  // interface name such as "eth0" or "ens18"
+	RXBytes, TXBytes uint64  // cumulative bytes since boot
+	RX, TX           float64 // bytes per second; Unknown until Tracker.Apply has two samples
 }
 
 // Load is the 1, 5 and 15 minute load average.

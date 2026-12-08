@@ -132,6 +132,13 @@ func TestScreenshotEditor(t *testing.T) {
 	}
 	drag("遮盖", -200, -80, 60, 40)
 	drag("模糊", -110, -80, 80, 50)
+	click("箭头")
+	for i, label := range []string{"细", "中", "粗"} {
+		click(label)
+		if e.weight != i {
+			t.Fatalf("stroke button %q selected weight %d, want %d", label, e.weight, i)
+		}
+	}
 	drag("箭头", -150, 60, 140, -50)
 	click("文字")
 	click("截图画布")

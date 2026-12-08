@@ -11,6 +11,7 @@ import (
 const screenshotMenuDelay = 250 * time.Millisecond
 
 type screenshotState struct {
+	pins             map[*mygo.Window]struct{} // independent desktop panels
 	hotKeys          screenshotHotKeys
 	shortcutPlatform screenshotShortcutPlatform
 	recording        string
@@ -113,6 +114,9 @@ func (w *workspace) takeScreenshotWithPermission(region bool, requestPermission 
 
 func (w *workspace) closeScreenshots() {
 	w.shots.closed = true
+	for win := range w.shots.pins {
+		win.Close()
+	}
 	if w.shots.pending != nil {
 		w.shots.pending()
 		w.shots.pending = nil

@@ -8,16 +8,8 @@ import (
 
 func (w *workspace) bindWindowLifecycle() {
 	w.win.OnClosed(w.close)
-	// Pause sampling when the terminal window is no longer in the foreground.
-	w.win.OnFocus(func() { w.setMonitorPaused(false) })
-	checkFocus := func() { w.setMonitorPaused(!w.win.IsFocused()) }
-	w.win.OnShow(checkFocus)
-	w.win.OnRestore(checkFocus)
-	pause := func() { w.setMonitorPaused(true) }
-	w.win.OnBlur(pause)
-	w.win.OnHide(pause)
-	w.win.OnMinimize(pause)
-	w.setMonitorPaused(!w.win.IsFocused())
+	w.bindMonitorFocus(w.win)
+	w.updateMonitorFocus()
 	if runtime.GOOS != "darwin" {
 		return
 	}

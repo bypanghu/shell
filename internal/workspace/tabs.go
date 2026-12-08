@@ -18,6 +18,11 @@ const (
 	sessionStripPad    = 5
 )
 
+func workspaceTabRow(c *ui.Context, palette config.Palette) ui.Element {
+	return ui.Row(c).Height(sessionStripSize).Shrink(0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(ui.Hex(palette.Border))
+}
+
 func (w *workspace) sessionStrip(c *ui.Context) {
 	w.syncSessionOutputs()
 	palette := terminalPalette(w.settings.Accent, c.Theme().Dark)
@@ -28,10 +33,9 @@ func (w *workspace) sessionStrip(c *ui.Context) {
 			break
 		}
 	}
-	strip := ui.Row(c).Height(sessionStripSize).Shrink(0).AlignItems(ui.Center).Padding(0, sessionStripPad).Gap(sessionStripGap).
-		Background(ui.Hex(palette.Shell)).BorderWidth(0, 0, 1, 0).BorderColor(ui.Hex(palette.Border))
+	strip := workspaceTabRow(c, palette).Padding(0, sessionStripPad).Gap(sessionStripGap).Background(ui.Hex(palette.Shell))
 	strip.Children(func() {
-		w.sessionAddMenu(c)
+		w.sessionAddMenu(c, palette)
 		width := strip.Bounds().W
 		if width <= 0 {
 			width, _ = c.Size()
@@ -64,8 +68,7 @@ func (w *workspace) sessionStrip(c *ui.Context) {
 	})
 }
 
-func (w *workspace) sessionAddMenu(c *ui.Context) {
-	palette := config.LightPalette()
+func (w *workspace) sessionAddMenu(c *ui.Context, palette config.Palette) {
 	b := ui.ButtonBase(c).Key("session-add").Label("新建会话").Tooltip("新建会话").Size(sessionAddWidth, sessionTabHeight).Shrink(0).Center().Radius(6).Background(ui.Hex(palette.Panel))
 	tabFeedback(b, palette)
 	b.Children(func() { ui.Icon(c, plusIcon).Size(16, 16).TextColor(ui.Hex(palette.Text)) })

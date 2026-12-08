@@ -23,7 +23,7 @@ type shotEditor struct {
 	win                          *mygo.Window
 	doc                          shotDocument
 	bitmaps                      shotBitmaps
-	exported                     int // last copied/saved history position; -1 if its branch was discarded
+	exported                     int // last copied, saved or pinned history position; -1 if its branch was discarded
 	size                         ui.Rect
 	canvasOrigin                 ui.Point
 	textZoom, discardZoom        dialogZoom
@@ -38,9 +38,11 @@ type shotEditor struct {
 	textValue, textProblem       string
 
 	// Native destinations in production; tests can exercise the same export
-	// without writing the real clipboard or displaying a save dialog.
+	// without writing the real clipboard or displaying a save dialog. Pinning
+	// hands the final raster to the desktop at its on-screen rectangle instead.
 	outputOptions func() config.ScreenshotOutput
 	deliver       func(png []byte, copyImage bool) (bool, error)
+	pin           func(img *image.RGBA, bounds mygo.Rectangle)
 	closeWindow   func()
 }
 
@@ -77,6 +79,7 @@ func (e *shotEditor) shortcuts(c *ui.Context, surface *shotEditSurface) {
 		c.OnShortcut(ui.Cmd, ui.KeyC, func() { e.export(true) })
 		c.OnShortcut(ui.Cmd, ui.KeyS, func() { e.export(false) })
 		c.OnShortcut(0, ui.KeyEnter, func() { e.exportAndClose(true) })
+		c.OnShortcut(0, ui.KeyP, e.pinToScreen)
 		c.OnShortcut(0, ui.KeyEscape, func() {
 			if e.draft != nil || e.drag != nil {
 				e.cancel()
@@ -331,7 +334,7 @@ func (e *shotEditor) needsWeight() bool {
 func (e *shotEditor) toolbarWidth() float32 {
 	_, selected := e.selectedAnnotation()
 	colorOn, weightOn := e.needsColor(), e.needsWeight()
-	w := float32(420)
+	w := float32(451) // tools, undo/redo, pin, save, copy
 	if colorOn {
 		w += 169
 	}
@@ -403,14 +406,22 @@ func (e *shotEditor) toolbar(c *ui.Context) {
 				labels = []string{"弱", "中", "强"}
 			}
 			for i, label := range labels {
-				b := ui.ButtonBase(c).Key("weight-" + label).Label(label).Tooltip(label).Size(24, 24).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Selected(e.weight == i).Disabled(e.busy)
+				b := ui.ButtonBase(c).Key("weight-"+label).Label(label).Tooltip(label).Size(24, 24).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Selected(e.weight == i).Disabled(e.busy)
+				ink := theme.Text
 				if e.weight == i {
-					b.Background(theme.SurfacePressed).TextColor(theme.Accent)
+					ink = theme.Accent
+					b.Background(theme.SurfacePressed)
 				} else {
-					b.TextColor(theme.Text)
 					applyControlFeedback(b, theme, false)
 				}
-				b.Children(func() { ui.Text(c, label).FontSize(12) }).OnClick(func() { e.weight = i; e.refocusCanvas() })
+				b.TextColor(ink).Children(func() {
+					if e.tool == shotText || e.tool == shotBlur {
+						ui.Text(c, label).FontSize(12)
+						return
+					}
+					thickness := float32(1 + i*2)
+					ui.Box(c).Size(16, thickness).Radius(thickness / 2).Background(ink)
+				}).OnClick(func() { e.weight = i; e.refocusCanvas() })
 			}
 		}
 		if selected {
@@ -434,6 +445,10 @@ func (e *shotEditor) toolbar(c *ui.Context) {
 			applyControlFeedback(b, theme, false)
 			b.Children(func() { ui.Icon(c, a.icon).Size(16, 16).TextColor(theme.Text) }).OnClick(func() { e.step(a.delta); e.refocusCanvas() })
 		}
+
+		pb := ui.ButtonBase(c).Key("pin-screen").Label("置顶").Tooltip("置顶到屏幕原位 · P").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Disabled(!e.canPin())
+		applyControlFeedback(pb, theme, false)
+		pb.Children(func() { ui.Icon(c, shotPinIcon).Size(16, 16).TextColor(theme.Text) }).OnClick(func() { e.pinToScreen(); e.refocusCanvas() })
 
 		sb := ui.ButtonBase(c).Key("save-png").Label("保存 PNG…").Tooltip("保存 PNG").Size(28, 28).Radius(theme.Radius).AlignItems(ui.Center).Justify(ui.Center).Disabled(!e.canExport())
 		applyControlFeedback(sb, theme, false)

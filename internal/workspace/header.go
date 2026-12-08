@@ -17,6 +17,9 @@ func (w *workspace) header(c *ui.Context) {
 		ui.Image(c, headerIcon).Size(24, 24)
 		w.headerNavigation(c)
 		ui.Row(c).Grow(1).Height(52).DragWindow()
+		if s := w.active; w.page == "" && s != nil && s.openFiles != nil && !s.exited() {
+			ui.Button(c.Key("host-files"), "文件管理").Label("文件管理 · " + s.name).OnClick(func() { w.openHostFiles(s) })
+		}
 		w.screenshotMenu(c)
 		headerAction(c, plusIcon, "新建本地会话", "新建本地会话", false, w.openLocal)
 		headerAction(c, settingsIcon, "设置", "设置 (⌘,)", w.page == "settings", func() { w.show("settings") })

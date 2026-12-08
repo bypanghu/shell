@@ -10,6 +10,6 @@
 
 ## 实现与验证
 
-`internal/workspace/tabs.go` 的 `sessionStrip` / `sessionAddMenu` 布局固定加号并构建原生菜单，复用 `sessions_mygo.go` 的 `openLocal` 和 `profile_connect.go` 的 `startSavedProfile`。`internal/workspace/tab_clipboard_test.go` 的 `TestMyGoTabActionsAndSessionLifecycle` 检查本地终端排在首项，且下方展示已保存主机而不是已打开的标签。
+`internal/workspace/tabs.go` 的 `sessionStrip` 将会话栏当前色板传给 `sessionAddMenu`。固定加号的背景取 `Panel`，图标、悬停和按下状态随「窗口外观」同步变化。原生菜单复用 `sessions_mygo.go` 的 `openLocal` 和 `profile_connect.go` 的 `startSavedProfile`。`internal/workspace/tab_clipboard_test.go` 的 `TestMyGoTabActionsAndSessionLifecycle` 检查本地终端排在首项，且下方展示已保存主机而不是已打开的标签。
 
 `internal/workspace/workspace.go` 的 `OpenWindow` 设置原生窗口，`header.go` 的 `header` / `headerAction` 排列原生图标按钮，`header_navigation.go` 的 `headerNavigation` 根据文字宽度绘制同一个弹簧滑块，`tabs.go` 的 `sessionTab`、`activityDotAlpha` 与 `activityDotColor` 分别处理选中语义、标签底色与输出提示蓝点，`internal/terminalread/output.go` 的 `WatchRedraw` 与 `ScreenDigest` 监听后台终端重绘并校验内容变化，`sessions_mygo.go` 的 `syncSessionOutputs` / `captureDigest` / `clearOutput` 管理会话未读输出状态，`layout.go` 的 `layout` 装配页面、标签和提示。`internal/workspace/workspace_test.go` 的 `TestWorkspaceNavigation` 使用 MyGo 的 `ui.NewTester` 点击顶栏并验证页面切换。窗口控制、标题栏拖动和全屏请在 `go tool mygo dev` 中手动检查。

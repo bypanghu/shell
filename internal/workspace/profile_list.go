@@ -67,6 +67,9 @@ func (w *workspace) profileRow(c *ui.Context, i int, p config.Profile) {
 				}
 				w.startSavedProfile(i, p, false)
 			})
+			if live := w.fileSessionFor(p); live != nil {
+				ui.Button(c.Key("files"), "文件").Label("文件管理 · " + p.Label).Disabled(s.fileBusy || s.attempt != nil).OnClick(func() { w.openHostFiles(live) })
+			}
 			key := "edit:" + strconv.Itoa(i)
 			edit := ui.Button(c.Key("edit"), "编辑").Label("编辑主机 " + p.Label).Disabled(s.fileBusy)
 			edit.OnClick(func() { w.beginHostEditor(i, key, zoomFromTrigger(edit)) })

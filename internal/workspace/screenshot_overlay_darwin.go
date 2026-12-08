@@ -185,7 +185,7 @@ func (s *screenshotOverlay) edit(q *regionQuartz, snapshots []regionSnapshot, se
 		native.Send(objc.RegisterName("setFrame:display:"), frame, false)
 		pixelWidth, pixelHeight := q.imageWidth(snapshot.image), q.imageHeight(snapshot.image)
 		hosts[i] = shotOverlayHost{
-			Window: host.window, Controls: i == controls,
+			Window: host.window, Frame: host.window.Bounds(), Controls: i == controls,
 			Display: ui.Rect{W: float32(frame.Size.Width), H: float32(frame.Size.Height)},
 			Selection: ui.Rect{
 				X: float32(float64(raster.bounds.Min.X)/raster.scale - frame.Origin.X),

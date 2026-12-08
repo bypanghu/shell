@@ -19,6 +19,7 @@ type session struct {
 	name            string
 	term            *terminal.Terminal
 	monitor         sessionMonitor
+	openFiles       hostFileOpener
 	prefs           terminalPrefs
 	showSSHProgress bool
 	tabWasSelected  bool
@@ -30,7 +31,11 @@ type session struct {
 	redrawHooked    bool
 }
 
-func (w *workspace) openLocal() { w.openLocalShell(w.settings.LocalShell) }
+func (w *workspace) openLocal() {
+	if !w.confirmHostFileNavigation(w.openLocal) {
+		w.openLocalShell(w.settings.LocalShell)
+	}
+}
 
 func (w *workspace) openLocalShell(path string) {
 	opts, err := localshell.Options(path)
@@ -80,7 +85,7 @@ func (w *workspace) openSession(name string, opts terminal.Options, source sessi
 		opts.Command = append([]string{opts.Command[0], "-v"}, opts.Command[1:]...)
 		s.showSSHProgress = true
 	}
-	cleanupMonitor := s.setupHostMonitor(&opts)
+	cleanupChannels := s.setupSSHChannels(&opts)
 	opts = s.prefs.options(opts)
 	if w.win != nil {
 		signalOutput := func() {
@@ -105,10 +110,10 @@ func (w *workspace) openSession(name string, opts terminal.Options, source sessi
 			})
 		}
 	}
-	if cleanupMonitor != nil {
+	if cleanupChannels != nil {
 		onExit := opts.OnExit
 		opts.OnExit = func(code int) {
-			cleanupMonitor()
+			cleanupChannels()
 			if onExit != nil {
 				onExit(code)
 			}
@@ -116,8 +121,8 @@ func (w *workspace) openSession(name string, opts terminal.Options, source sessi
 	}
 	term, err := terminal.New(opts)
 	if err != nil {
-		if cleanupMonitor != nil {
-			cleanupMonitor()
+		if cleanupChannels != nil {
+			cleanupChannels()
 		}
 		if opts.Conn != nil {
 			_ = opts.Conn.Close()

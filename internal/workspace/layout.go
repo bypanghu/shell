@@ -11,14 +11,14 @@ func (w *workspace) layout(c *ui.Context) {
 		w.header(c)
 		ui.Column(c.Key(w.page)).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			switch w.page {
+			case hostFilesPage:
+				w.hostFilesView(c)
 			case "profiles":
 				w.profilesPage(c)
 			case "settings":
 				w.settingsPage(c)
 			default:
-				w.sessionStrip(c)
-				w.terminalPage(c)
-				w.hostMonitorBar(c)
+				w.terminalWorkspace(c)
 			}
 		})
 	})

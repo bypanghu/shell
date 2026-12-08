@@ -26,6 +26,7 @@ type workspace struct {
 	page       string
 	closed     bool
 	profilesUI hostState
+	hostFiles  *hostFileBrowser
 	prefs      settingsState
 	shots      screenshotState
 	messages   []string
@@ -76,6 +77,7 @@ func (w *workspace) close() {
 	w.closed = true
 	w.syncHostMonitor()
 	w.closeMenuBarIcon()
+	w.stopHostFiles()
 	w.leaveProfiles()
 	if w.page == "settings" {
 		w.endSettings()
@@ -89,6 +91,12 @@ func (w *workspace) close() {
 func (w *workspace) show(page string) {
 	if page == w.page {
 		return
+	}
+	if w.page == hostFilesPage {
+		if w.confirmHostFileNavigation(func() { w.show(page) }) {
+			return
+		}
+		w.stopHostFiles()
 	}
 	if w.page == "" && w.active != nil {
 		w.active.captureDigest()

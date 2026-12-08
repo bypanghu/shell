@@ -39,14 +39,14 @@ func LightPalette() Palette {
 func CurrentPalette() Palette {
 	return Palette{
 		Shell: "#1A1A1E", Panel: "#232327", Editor: "#1F1F23", Terminal: "#232327", Border: "#333339",
-		Text: "#EDEDF1", Muted: "#9C9CA6", ControlText: "#A1A1AA", Control: "#2D2D33", ControlHover: "#36363D",
+		Text: "#F4F4F6", Muted: "#9C9CA6", ControlText: "#A1A1AA", Control: "#2D2D33", ControlHover: "#36363D",
 		Accent: "#A5B4FC", AccentInk: "#14142A", Hover: "#AEBBFC", Pressed: "#B7C3FD",
 		// White at 3.5% over Shell, then white at 15% over the track.
-		Selected: "#36363D", SelectedInk: "#EDEDF1", SegTrack: "#222226", SegThumb: "#434347",
+		Selected: "#36363D", SelectedInk: "#F4F4F6", SegTrack: "#222226", SegThumb: "#434347",
 		TerminalSelection: "#33345A", Success: "#6FD99B", Warning: "#F2B544", Danger: "#F28B82",
 		ANSI: [16]string{
 			"#1A1A1E", "#F28B82", "#98D8A4", "#F2B544", "#93C5FD", "#C4B5FD", "#67E8F9", "#B9B9C1",
-			"#90909A", "#FF9592", "#6FD99B", "#FCD34D", "#A5B4FC", "#F0ABFC", "#7DD3FC", "#EDEDF1",
+			"#90909A", "#FF9592", "#6FD99B", "#FCD34D", "#A5B4FC", "#F0ABFC", "#7DD3FC", "#F4F4F6",
 		},
 	}
 }

@@ -14,7 +14,7 @@ import (
 )
 
 // runProbe executes Script under the local sh against a fixture tree that
-// stands in for /proc, /sys and /etc. The prelude replaces commands with shell
+// stands in for /proc and /etc. The prelude replaces commands with shell
 // functions and bin holds fake executables, so the test does not depend on the
 // machine running it.
 func runProbe(t *testing.T, root, bin, prelude string) string {
@@ -45,9 +45,6 @@ func writeFile(t *testing.T, root, name, content string) {
 	}
 }
 
-// writeFixture builds an x86 server with two NVIDIA cards that sysfs also
-// lists, an AMD and an Intel card only sysfs knows about, and a stale
-// connector directory that must not count as a GPU.
 func writeFixture(t *testing.T) (root, bin string) {
 	t.Helper()
 	root, bin = t.TempDir(), t.TempDir()
@@ -67,24 +64,21 @@ core id		: 1
 `)
 	writeFile(t, root, "proc/loadavg", "0.52 0.58 0.59 1/234 12345\n")
 	writeFile(t, root, "proc/uptime", "123456.78 999999.99\n")
+	// Real layout of /proc/net/dev: names shorter than six characters are
+	// padded, loopback must be dropped, and a name may use all 15 characters.
+	writeFile(t, root, "proc/net/dev", `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:  123456789 1234567    0    0    0     0          0         0 123456789 1234567    0    0    0     0          0         0
+  eth0: 9876543210 9876543    0    0    0     0          0         0 1234567890 1234567    0    0    0     0          0         0
+docker0:1234567   12345    0    0    0     0          0         0    7654321   76543    0    0    0     0          0         0
+veth1a2b3c4d5e6:       0       0    0    0    0     0          0         0        0       0    0    0    0     0          0         0
+`)
 	writeFile(t, root, "proc/sys/kernel/hostname", "web-1\n")
 	writeFile(t, root, "proc/sys/kernel/osrelease", "6.8.0-45-generic\n")
 	writeFile(t, root, "etc/os-release", `NAME="Ubuntu"
 VERSION="22.04.4 LTS (Jammy Jellyfish)"
 PRETTY_NAME="Ubuntu 22.04.4 LTS"
 `)
-	dev := "sys/class/drm/card0/device/"
-	writeFile(t, root, dev+"vendor", "0x1002\n")
-	writeFile(t, root, dev+"uevent", "DRIVER=amdgpu\nPCI_ID=1002:73BF\n")
-	writeFile(t, root, dev+"gpu_busy_percent", "42\n")
-	writeFile(t, root, dev+"mem_info_vram_used", "2147483648\n")
-	writeFile(t, root, dev+"mem_info_vram_total", "8589934592\n")
-	writeFile(t, root, dev+"hwmon/hwmon2/name", "amdgpu\n")
-	writeFile(t, root, dev+"hwmon/hwmon2/temp1_input", "65000\n")
-	writeFile(t, root, "sys/class/drm/card1/device/vendor", "0x8086\n")
-	writeFile(t, root, "sys/class/drm/card1/device/uevent", "DRIVER=i915\nPCI_ID=8086:3E9B\n")
-	writeFile(t, root, "sys/class/drm/card1/gt/gt_busy_percent", "7\n")
-	writeFile(t, root, "sys/class/drm/card0-DP-1/device/vendor", "0x1002\n")
 	// A shell function cannot carry a hyphen, so nvidia-smi is a fake executable.
 	writeFile(t, bin, "nvidia-smi", `#!/bin/sh
 printf '%s\n' "0, NVIDIA GeForce RTX 3090, 95, 20000, 24576, 65" "1, NVIDIA Tesla T4, [N/A], [N/A], 15109, [N/A]"
@@ -187,14 +181,25 @@ func TestScriptEndToEnd(t *testing.T) {
 		GPUs: []GPU{
 			{Vendor: "NVIDIA", Model: "NVIDIA GeForce RTX 3090", Index: 0, Source: SourceNVIDIASMI, Util: 95, Temp: 65, MemUsed: 20000 * mb, MemTotal: 24576 * mb},
 			{Vendor: "NVIDIA", Model: "NVIDIA Tesla T4", Index: 1, Source: SourceNVIDIASMI, Util: Unknown, Temp: Unknown, MemUsed: Unknown, MemTotal: 15109 * mb},
-			{Vendor: "AMD", Driver: "amdgpu", Index: 0, Source: SourceSysfs, Util: 42, Temp: 65, MemUsed: 2147483648, MemTotal: 8589934592},
-			{Vendor: "Intel", Driver: "i915", Index: 1, Source: SourceSysfs, Util: 7, Temp: Unknown, MemUsed: Unknown, MemTotal: Unknown},
+		},
+		// Loopback is left out; the rates need a second sample and are Unknown.
+		Networks: []Network{
+			{Name: "eth0", RXBytes: 9876543210, TXBytes: 1234567890, RX: Unknown, TX: Unknown},
+			{Name: "docker0", RXBytes: 1234567, TXBytes: 7654321, RX: Unknown, TX: Unknown},
+			{Name: "veth1a2b3c4d5e6", RX: Unknown, TX: Unknown},
 		},
 		Load:   Load{0.52, 0.58, 0.59},
 		Uptime: 123457 * time.Second,
 	}
 	if !reflect.DeepEqual(want, s) {
 		t.Fatalf("mismatch\ngot:  %+v\nwant: %+v", s, want)
+	}
+	// A failed nvidia-smi must not fall back to a DRM device or keep partial output.
+	writeFile(t, root, "sys/class/drm/card0/device/vendor", "0x10de\n")
+	writeFile(t, bin, "nvidia-smi", "#!/bin/sh\necho '0, NVIDIA T4, 95, 100, 200, 65'\nexit 1\n")
+	s, err = ParseString(runProbe(t, root, bin, fixtureCommands))
+	if err != nil || len(s.GPUs) != 0 || s.Memory.Total == 0 {
+		t.Fatalf("failed nvidia-smi: GPUs=%v memory=%d err=%v", s.GPUs, s.Memory.Total, err)
 	}
 }
 
@@ -220,18 +225,30 @@ func TestScriptWarnings(t *testing.T) {
 	}
 }
 
-// Without /proc/stat the sample is still returned, with a warning instead.
-func TestScriptMissingProcStat(t *testing.T) {
-	root, bin := writeFixture(t)
-	if err := os.Remove(filepath.Join(root, "proc", "stat")); err != nil {
-		t.Fatal(err)
-	}
-	s, err := ParseString(runProbe(t, root, bin, fixtureCommands))
-	if err != nil {
-		t.Fatal(err)
-	}
-	joined := strings.Join(s.Warnings, "|")
-	if s.CPU.Total != 0 || s.CPU.Percent != Unknown || s.Memory.Total == 0 || !strings.Contains(joined, "无法读取 /proc/stat") {
-		t.Fatalf("got cpu=%+v mem=%+v warnings=%q", s.CPU, s.Memory, s.Warnings)
+// Without a /proc file the sample is still returned, with a warning instead;
+// only that section is lost. cpu and networks are what the sample keeps.
+func TestScriptMissingProcFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, warning string
+		cpu                 Counters
+		networks            int
+	}{
+		{"stat", "proc/stat", "无法读取 /proc/stat", Counters{}, 3},
+		{"netdev", "proc/net/dev", "无法读取 /proc/net/dev", Counters{Total: 950, Idle: 750, Busy: 200}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, bin := writeFixture(t)
+			if err := os.Remove(filepath.Join(root, filepath.FromSlash(tc.file))); err != nil {
+				t.Fatal(err)
+			}
+			s, err := ParseString(runProbe(t, root, bin, fixtureCommands))
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined := strings.Join(s.Warnings, "|")
+			if s.CPU.Counters != tc.cpu || s.CPU.Percent != Unknown || len(s.Networks) != tc.networks || s.Memory.Total == 0 || !strings.Contains(joined, tc.warning) {
+				t.Fatalf("got cpu=%+v networks=%d mem=%+v warnings=%q", s.CPU, len(s.Networks), s.Memory, s.Warnings)
+			}
+		})
 	}
 }

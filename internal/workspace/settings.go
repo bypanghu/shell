@@ -168,38 +168,7 @@ func (w *workspace) settingsPage(c *ui.Context) {
 }
 
 func preferenceSections(c *ui.Context, section *int, colors config.Palette) {
-	const gap, inset, height = 2, 3, 28
-	names := [...]string{"通用", "终端行为", "截图"}
-	tabs := ui.TabsBase(c, section, len(names))
-	track := tabs.List.Label("设置分类").Height(height + 2*inset).Padding(inset).Gap(gap).Radius(trackCornerRadius).
-		Background(parseColor(colors.SegTrack))
-	var widths [len(names)]float32
-	for i, name := range names {
-		width, _ := c.MeasureText(0, ui.Span{Text: name})
-		widths[i] = width + 28
-	}
-	track.Children(func() {
-		for i, name := range names {
-			tab := tabs.Tab(i).Label(name).Width(widths[i]).Height(height).AlignItems(ui.Center).Justify(ui.Center).Radius(appCornerRadius)
-			if i != *section {
-				applyControlFeedback(tab, c.Theme(), false)
-			}
-			tab.Children(func() { ui.Text(c, name).TextColor(parseColor(colors.Text)).SingleLine() })
-		}
-	})
-	track.Changed()
-	x := float32(inset)
-	for _, width := range widths[:*section] {
-		x += width + gap
-	}
-	x = track.Spring("thumb-x", x)
-	width := track.Spring("thumb-width", widths[*section])
-	thumb, border := parseColor(colors.SegThumb), parseColor(colors.Border)
-	track.Draw(func(p *ui.Painter, r ui.Rect) {
-		rect := ui.Rect{X: r.X + x, Y: r.Y + inset, W: width, H: height}
-		p.Fill(rect, thumb, appCornerRadius)
-		p.Stroke(rect, border, appCornerRadius, 1)
-	})
+	segmentedTabs(c, section, colors, "设置分类", []string{"通用", "终端行为", "截图"}, false)
 }
 
 func prefGroup(c *ui.Context, title string, children func()) {

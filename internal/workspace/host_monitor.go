@@ -15,14 +15,16 @@ type monitorRunner func(context.Context, string) ([]byte, error)
 type sessionMonitor struct {
 	run         monitorRunner
 	unsupported bool
-	details     *dialogZoom
 	reading     monitorReading
+	history     []monitorPoint
 }
 
 type activeHostMonitor struct {
-	owner  *session
-	cancel context.CancelFunc
-	paused bool
+	owner   *session
+	cancel  context.CancelFunc
+	paused  bool
+	details *monitorPanel
+	width   float32
 }
 
 func (w *workspace) setMonitorPaused(paused bool) {
@@ -33,14 +35,27 @@ func (w *workspace) setMonitorPaused(paused bool) {
 
 func (w *workspace) syncHostMonitor() {
 	s := w.active
-	if w.closed || w.win == nil || w.page != "" || w.monitor.paused || s == nil || s.exited() || s.monitor.run == nil || s.monitor.unsupported {
+	if w.closed || w.win == nil || w.page != "" || s == nil || s.exited() || s.monitor.run == nil || s.monitor.unsupported {
+		s = nil
+	}
+	if d := w.monitor.details; d != nil && d.owner != s {
+		w.closeMonitorPanel()
+	}
+	if w.monitor.paused {
 		s = nil
 	}
 	if s == nil {
 		w.monitor.selectHost(nil, nil)
 		return
 	}
-	w.monitor.selectHost(s, w.win.Update)
+	w.monitor.selectHost(s, func(apply func()) {
+		w.win.Update(func() {
+			apply()
+			if d := w.monitor.details; d != nil && d.owner.monitor.unsupported {
+				w.closeMonitorPanel()
+			}
+		})
+	})
 }
 
 // The poller owns no UI state. Even A → B → A cannot publish a sample from
@@ -52,8 +67,11 @@ func (m *activeHostMonitor) selectHost(s *session, post func(func())) {
 	if m.cancel != nil {
 		m.cancel()
 		m.cancel = nil
-		m.owner.monitor.details = nil
-		m.owner.monitor.reading = monitorReading{}
+		old := &m.owner.monitor
+		if !old.reading.at.IsZero() {
+			old.appendPoint(missingMonitorPoint(time.Now()))
+		}
+		old.reading = monitorReading{}
 	}
 	m.owner = s
 	if s == nil {
@@ -72,7 +90,7 @@ func (m *activeHostMonitor) selectHost(s *session, post func(func())) {
 				m.selectHost(nil, post)
 				return
 			}
-			s.monitor.reading = r
+			s.monitor.record(r)
 		})
 	})
 }
